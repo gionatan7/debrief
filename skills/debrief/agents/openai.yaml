@@ -1,0 +1,6 @@
+interface:
+  display_name: "Debrief"
+  short_description: "Explain all uncommitted changes with review evidence"
+  default_prompt: "Use $debrief to explain all uncommitted changes in this repository with What/Why for every changed block, proposed commits, and real screenshots for every proposal."
+policy:
+  allow_implicit_invocation: true

@@ -1,0 +1,70 @@
+// Parses NUL-delimited Git output, preserving spaces and newlines in paths.
+import Foundation
+
+enum GitParsing {
+    /// Parses porcelain v2 including the extra path record used by renames.
+    static func status(_ data: Data, repository: Repository) -> Repository {
+        let records = data.split(separator: 0).map { String(decoding: $0, as: UTF8.self) }
+        var result = repository
+        result.changes = []
+        result.error = nil
+        var index = 0
+        while index < records.count {
+            let record = records[index]
+            index += 1
+            if record.hasPrefix("# branch.head ") {
+                result.branch = String(record.dropFirst(14))
+            } else if record.hasPrefix("# branch.oid ") {
+                let oid = String(record.dropFirst(13))
+                result.head = oid == "(initial)" ? nil : oid
+            } else if record.hasPrefix("? ") {
+                result.changes.append(ChangedFile(path: String(record.dropFirst(2)), indexStatus: "?", worktreeStatus: "?"))
+            } else if let kind = record.first, ["1", "2", "u"].contains(kind) {
+                let count = kind == "1" ? 8 : kind == "2" ? 9 : 10
+                let fields = record.split(separator: " ", maxSplits: count).map(String.init)
+                guard fields.count == count + 1, fields[1].count == 2 else { continue }
+                var file = ChangedFile(
+                    path: fields[count],
+                    indexStatus: String(fields[1].prefix(1)),
+                    worktreeStatus: String(fields[1].suffix(1)),
+                    isSubmodule: fields[2].hasPrefix("S")
+                )
+                if kind == "2", index < records.count {
+                    file.originalPath = records[index]
+                    index += 1
+                }
+                result.changes.append(file)
+            }
+        }
+        if result.branch == "(detached)" { result.branch = String((result.head ?? "detached").prefix(8)) }
+        // A staged deletion and an untracked replacement can share the same path.
+        var byPath: [String: ChangedFile] = [:]
+        for file in result.changes {
+            if file.isUntracked, var previous = byPath[file.path] {
+                previous.worktreeStatus = "?"
+                byPath[file.path] = previous
+            } else { byPath[file.path] = file }
+        }
+        result.changes = byPath.values.sorted { $0.path.localizedStandardCompare($1.path) == .orderedAscending }
+        return result
+    }
+
+    /// Parses --name-status -z, where rename and copy entries contain two paths.
+    static func changedPaths(_ data: Data) -> [ChangedFile] {
+        let fields = data.split(separator: 0).map { String(decoding: $0, as: UTF8.self) }
+        var files: [ChangedFile] = []
+        var index = 0
+        while index + 1 < fields.count {
+            let status = String(fields[index].prefix(1))
+            let path = fields[index + 1]
+            index += 2
+            if ["R", "C"].contains(status), index < fields.count {
+                files.append(ChangedFile(path: fields[index], originalPath: path, worktreeStatus: status))
+                index += 1
+            } else {
+                files.append(ChangedFile(path: path, worktreeStatus: status))
+            }
+        }
+        return files
+    }
+}

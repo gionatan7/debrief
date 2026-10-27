@@ -1,0 +1,10 @@
+.DS_Store
+build/
+node_modules/
+LocalData/
+.build/
+.swiftpm/
+*.log
+*.trace
+*.profraw
+Sources/Debrief/Resources/diff.js

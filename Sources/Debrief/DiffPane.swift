@@ -1,0 +1,85 @@
+// Native review controls surrounding a persistent read-only code comparison.
+import SwiftUI
+
+struct DiffPane: View {
+    @Bindable var store: WorkspaceStore
+    @Environment(\.reviewPalette) private var palette
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 12) {
+                Text(store.selectedFile?.path ?? "Changes")
+                    .font(.system(size: 12, weight: .medium)).lineLimit(1).truncationMode(.middle)
+                    .textSelection(.enabled)
+                Spacer(minLength: 8)
+                CopyPromptMenu(store: store)
+                Picker("Diff layout", selection: $store.unified) {
+                    Text("Split").tag(false)
+                    Text("Unified").tag(true)
+                }
+                .labelsHidden().pickerStyle(.segmented).frame(width: 132)
+                Toggle(isOn: $store.collapseUnchanged) { Image(systemName: "arrow.down.right.and.arrow.up.left") }
+                    .toggleStyle(.button).help("Toggle Collapse Unchanged Regions")
+                    .accessibilityLabel("Collapse Unchanged Regions")
+                Toggle(isOn: $store.wrap) { Image(systemName: "arrow.turn.down.left") }
+                    .toggleStyle(.button).help("Wrap long lines").accessibilityLabel("Wrap lines")
+                HStack(spacing: 6) {
+                    Button { store.navigate(-1) } label: { Image(systemName: "chevron.up") }
+                        .help("Previous change (⌥↑)").accessibilityLabel("Previous change")
+                    Button { store.navigate(1) } label: { Image(systemName: "chevron.down") }
+                        .help("Next change (⌥↓)").accessibilityLabel("Next change")
+                }
+                .buttonStyle(.borderless)
+                Button { store.revealFile() } label: { Image(systemName: "folder") }
+                    .buttonStyle(.borderless).help("Reveal in Finder").accessibilityLabel("Reveal in Finder")
+                    .disabled(store.selectedFile == nil)
+            }
+            .padding(.horizontal, 14).frame(height: 46).background(Color(reviewHex: palette.panel))
+            Divider()
+            if let document = store.document, document.notice == nil {
+                HStack(spacing: 0) {
+                    Text(document.originalLabel).frame(maxWidth: .infinity, alignment: .leading)
+                    if !store.unified {
+                        Text(document.modifiedLabel).frame(maxWidth: .infinity, alignment: .leading)
+                    } else {
+                        Text(document.modifiedLabel).foregroundStyle(.tertiary)
+                    }
+                }
+                .font(.system(size: 10, weight: .medium)).foregroundStyle(.secondary)
+                .padding(.horizontal, 16).frame(height: 28).background(.quaternary.opacity(0.35))
+                Divider()
+            }
+            ZStack {
+                DiffWebView(document: store.document, unified: store.unified, wrap: store.wrap,
+                            collapseUnchanged: store.collapseUnchanged,
+                            theme: store.theme, preserveContent: store.selectedChangeID != nil,
+                            navigationRequest: store.navigationRequest, navigationDirection: store.navigationDirection) { error in
+                    store.diffError = error
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                if store.isLoadingDiff {
+                    ProgressView().controlSize(.small)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .background(Color(reviewHex: palette.background))
+                } else if let error = store.diffError {
+                    ContentUnavailableView {
+                        Label("Couldn’t load comparison", systemImage: "exclamationmark.triangle")
+                    } description: { Text(error).textSelection(.enabled) }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity).background(Color(reviewHex: palette.background))
+                } else if let notice = store.document?.notice {
+                    ContentUnavailableView {
+                        Label("Preview unavailable", systemImage: "doc")
+                    } description: { Text(notice) }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity).background(Color(reviewHex: palette.background))
+                } else if store.document == nil {
+                    ContentUnavailableView {
+                        Label("Select a file to review", systemImage: "doc.text.magnifyingglass")
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity).background(Color(reviewHex: palette.background))
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .background(Color(reviewHex: palette.background))
+    }
+}

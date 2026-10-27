@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:">
+    <title>Code comparison</title>
+    <style>
+        html, body, #diff { margin: 0; width: 100%; height: 100%; overflow: hidden; }
+        body { background: Canvas; color: CanvasText; }
+        .cm-mergeView { display: flex; height: 100%; overflow: hidden; }
+        .cm-mergeViewEditors { display: flex; flex: 1; min-width: 0; height: 100%; }
+        .cm-mergeViewEditor { flex: 1; min-width: 0; height: 100%; overflow: hidden; }
+        .cm-mergeViewEditor + .cm-mergeViewEditor { border-left: 1px solid color-mix(in srgb, CanvasText 12%, transparent); }
+        /* MergeView's base theme forces auto height; each pane must scroll within the window. */
+        #diff .cm-mergeView .cm-editor { height: 100% !important; overflow-y: hidden !important; }
+        #diff .cm-mergeView .cm-editor .cm-scroller { height: 100% !important; overflow-y: scroll !important; }
+    </style>
+</head>
+<body><main id="diff"></main><script src="diff.js"></script></body>
+</html>
