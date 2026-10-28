@@ -1,59 +1,50 @@
 ---
 name: debrief
-description: Open this chat’s uncommitted changes in native Debrief immediately, then progressively add proposed commits and What/Why notes for every owned block. Reuse stage plans and update the same titled review. Screenshots are optional evidence of visible product UI changes.
+description: Open this chat's uncommitted changes in Debrief, progressively explain every owned block, and reuse commit plans through staging and post-commit archival.
 ---
 
 # Debrief
 
-Control Debrief through the `debrief` CLI. A bare `$debrief` reviews **uncommitted work authored in this chat**, in its working repository. Proposed commits never stage, commit, or apply changes. Keep this review's latest ID, revision, repository, and owned scope in chat context: its lifecycle continues through later commits.
+Use the `debrief` CLI. A bare invocation reviews this chat's owned uncommitted work in its repository, leaving code/index untouched. Open the scoped diff first; then publish proposals and What/Why notes for every owned block. Retain the latest review ID/revision, repository, and owned scope in chat across later commits.
 
 ## Open first
 
-Open a correctly scoped diff **before authoring explanations, gathering screenshots, or validating**. Tell the user it is open, then continue adding metadata until every owned block has a What/Why note and a proposal.
+1. Establish ownership from known edits/pre-edit snapshots, not filenames/status/app selection. Reuse any commit plan; ask for missing scope. Whole-repository capture requires explicit user scope (`--all true`). With no owned uncommitted work, finish known post-commit archival and stop without capturing.
+2. Resolve Git root/session identity (`CODEX_THREAD_ID` on Codex). Read `debrief status` and `reviews list --repository ROOT --thread THREAD_ID --limit 128`; reuse this chat's ongoing titled review. Launch if needed; request execution approval for sandbox connection errors. Consult help only for unfamiliar commands.
+3. Write owned repository-relative paths as a temporary JSON array outside source control. Capture with `reviews capture --repository ROOT --title TITLE --thread THREAD_ID --comparison combined --paths-file FILE --mutation-id UUID --show true`. For ongoing work, use `reviews update REVIEW_ID --expected-revision N --paths-file FILE --mutation-id UUID --show true`, adding new paths and dropping committed ones.
+4. For mixed-ownership files, capture/update with `--show false`, identify owned blocks, then `reviews scope REVIEW_ID --expected-revision N --blocks-file FILE --mutation-id UUID --show true`. The file contains a nonempty JSON array of owned block IDs. Keep all blocks of structural changes together; disclose inseparable ownership conflicts. Show only the final owned scope.
 
-1. Reuse known edits, pre-edit snapshots, and any pending `$stage` plan. Its exact messages, order, paths, and hunk assignments are the starting proposals; reconcile only subsequent edits. Leave the index untouched. Filenames, Git status, and app selection alone do not establish ownership. Exclude other chats’ work. Ask for missing scope when ownership cannot be established. If there is no owned uncommitted work, finish any known post-commit archival below, then stop without an empty capture. Whole-repository scope requires the user to request it (`--all true`).
-2. Resolve the Git root and current session identity (`CODEX_THREAD_ID` on Codex; capture/update supply it automatically). Read `debrief status` and `reviews list --repository ROOT --thread THREAD_ID --limit 128`. Launch if needed; request execution approval for sandbox connection errors. Reuse this chat’s ongoing titled review. Read help only for unfamiliar commands; project catalog discovery is unnecessary.
-3. Write a temporary JSON array of owned repository-relative paths outside source control. Use `reviews capture --repository ROOT --title TITLE --thread THREAD_ID --comparison combined --paths-file FILE --mutation-id UUID --show true`. For ongoing work, use `reviews update REVIEW_ID --expected-revision N --paths-file FILE --mutation-id UUID --show true`. Include new paths and drop committed ones. Use the returned **new snapshot ID and revision** afterward; history and unambiguous unchanged metadata survive updates.
-
-For mixed-ownership files, capture/update with **`--show false`**, inspect relevant blocks against known edits, and call `reviews scope REVIEW_ID --expected-revision N --blocks-file FILE --mutation-id UUID --show true` with owned block IDs as a JSON array. A path filter includes every changed hunk. Keep additions/deletions/renames/mode changes intact; explain ownership conflicts instead of mixing authors’ work. Empty scope never means all changes. Open only the final owned scope.
+Use returned replacement snapshot IDs/revisions afterward. Tell the user the diff is open and continue preparing it.
 
 ## Publish progressively
 
-Read [the input contract](references/review-contract.md) when constructing submissions. Reuse code knowledge and sufficient checks from this chat; do not repeat implementation investigation, tests, or builds solely for review preparation.
+Read [the contract](references/review-contract.md) when constructing submissions. Reuse known rationale and valid checks.
 
-- **Proposals first.** `reviews blocks REVIEW_ID --summary true --limit 128` returns IDs, paths, and ranges without code or old notes. Map the existing stage plan to these IDs and publish its exact messages with `explanations: []`. If no plan exists, group by logical change. Preserve messages unless the code changed; a plan may include both staged and unstaged proposals.
-- **Notes in batches.** Fetch needed snippets, typically `reviews blocks REVIEW_ID --unexplained true --limit 16`, optionally by `--file-id`. Read full `reviews content` only for insufficient clipped snippets. Submit useful batches as ready (roughly 8–16 blocks or a small coherent file), starting with the displayed file when practical. Use `merge: true`, `proposals: []`, and only new explanations. Do not accumulate the whole review in a giant payload. Reading unexplained blocks repeatedly at offset zero advances as notes are submitted.
-- **Incremental updates.** Retain existing assignments and notes. Replace proposals only when membership/messages change, supplying their complete block lists. Changed or ambiguous blocks need fresh explanations. Every block ultimately needs specific What/Why, even when blocks share one purpose.
-- **Finish with `reviews validate REVIEW_ID`.** Fix coverage/replay failures or disclose unsupported changes. The review is already open: avoid reopening, validating every batch, or GUI confirmation. Successful CLI responses suffice. Screenshot absence is not a failure.
+- Fetch `reviews blocks REVIEW_ID --summary true --limit 128` to map the shared plan to block IDs. Publish exact proposal messages first with `explanations: []`; group logically only when no plan exists.
+- Fetch unexplained snippets with `reviews blocks REVIEW_ID --unexplained true --limit 16`, optionally by file. Use full `reviews content` only when clipping hides needed context. Publish useful batches as ready, starting with the displayed file when practical: `merge: true`, `proposals: []`, and new explanations. Repeat unexplained queries at offset zero as coverage advances.
+- Preserve unchanged notes/assignments. Changed or ambiguous blocks need fresh What/Why; changed proposals need complete block lists. Every owned block must ultimately have both a proposal and specific notes.
+- Finish once with `reviews validate REVIEW_ID`. Fix coverage/replay failures or disclose unsupported changes. Successful CLI responses suffice; repeated opening, GUI confirmation, tests/builds solely for review, and screenshots are unnecessary.
 
-Capture and annotation mutations need the latest revision and a fresh UUID. After unknown outcomes, query `operations status --mutation-id UUID`; retry only the identical request with the same UUID. One coordinator submits all mutations in order.
+One coordinator serializes capture/update/scope/annotation mutations using latest revisions and fresh UUIDs. For unknown outcomes, query `operations status --mutation-id UUID`; retry only the identical request with that same UUID.
 
-## Shared stage and commit plan
+## Shared plan
 
-Debrief, `$stage`, and `$commit` reuse one ordered plan in this chat. Retain each proposal's repository, exact message, dependencies, and owned paths/hunks, mapped to the latest Debrief block IDs. When Debrief originates the proposals, retain enough scope detail for a later `$stage` invocation to reuse them without regrouping or repeating investigation. Staged/planned status, required validation, helper snapshots, and approval belong to the chat's Git workflow; publish only supported review metadata to Debrief.
+Debrief, `$stage`, and `$commit` reuse one ordered plan in chat: repository, exact messages, dependencies, owned paths/hunks, and current block mappings. Retain enough scope for staging without regrouping. Requested staging uses the installed `$stage` skill; opening Debrief alone grants no staging/commit authorization.
 
-When the user requests staging, hand the existing plan to the installed `$stage` skill. Debrief itself leaves the index untouched. Staging unchanged contents alone needs no combined-diff recapture. Reconcile subsequent code or proposal changes incrementally, preserving valid messages and notes. Opening Debrief alone does not activate staging or committing.
+Keep staged/planned status, helper snapshots, checks, and approval in the Git workflow. Debrief's combined diff may include unstaged work; its IDs/fingerprint/replay do not verify the staged snapshot or replace Git approval. Only use supported review metadata.
 
-The combined review can contain both staged and unstaged work. Its proposal IDs, source fingerprint, and replay validation do not substitute for the stage helper's exact staged snapshot or verify a differing staged version. Clear approval in chat applies only to the Git proposals actually displayed for approval. Annotations and optional screenshots do not add Git commit prerequisites; required task checks still apply. Continue review preparation during the active turn, without delaying the first staged preview or promising work after the turn ends.
+Staging unchanged contents needs no combined recapture. Reconcile code/grouping changes incrementally. Annotation/optional screenshot work adds no Git commit prerequisite and must not delay the staged preview; required task checks still apply. Continue during the active turn only.
 
 ## After committing reviewed work
 
-If this chat used Debrief and later creates actual Git commits covering that review, **the committing agent must archive the review** once all its reviewed changes are committed. This obligation also applies to later `$commit` / `$stage` approvals in this chat. A proposed message, staging, user approval alone, or a failed commit does not qualify.
+The committing agent must reconcile this chat's review after actual commits, including later `$stage`/`$commit` approvals and partial batch successes. Retain successful hashes and their proposal scope across metadata errors. Keep remaining reviewed work active and update its scope.
 
-Use the known review and actual successful commit hashes, including successes before a later batch failure. Retain these receipts and their proposal scope in chat across partial commits or metadata errors. Reconcile the owned scope against remaining uncommitted work; never archive another chat's review or hide remaining proposals after only a partial commit. Keep a partially committed review active, updating its scope as needed. When all reviewed work is committed, run `reviews archive REVIEW_ID --expected-revision N --commits SHA1,SHA2`. The CLI supplies `CODEX_THREAD_ID`; hashes are verified in that repository's current history. A changed snapshot/revision requires reconciliation before retrying. Do not recapture, validate, or take screenshots solely to archive. Report archive failure separately from a successful Git commit; never retry or undo the commit to fix review metadata.
+When all reviewed work is committed, archive the known latest review with `reviews archive REVIEW_ID --expected-revision N --commits SHA1,SHA2`. Approval, staging, or failed commits alone do not qualify. Reconcile stale revisions before retrying; avoid recapture/validation/screenshots solely to archive. Report metadata errors separately, preserving successful commits; never retry/undo Git to repair metadata or archive another chat's work.
 
-Archive and Discard retain the entire group and its screenshots in Settings → Reviews; `reviews restore REVIEW_ID` reactivates it. These state commands are idempotent and need no mutation UUID. Discard is for unwanted reviews when the user requests it, not the normal post-commit action. `reviews list` defaults to active groups; use `--state archived|discarded|all` to find inactive ones. Restore an explicitly chosen inactive review before editing it. A new task after completion normally gets a new titled review.
+Archive retains history/images. Restore explicitly selected inactive reviews before editing; Discard requires a user request. A new task normally gets a new review.
 
-## Optional UI screenshots and workers
+## Optional evidence and storage
 
-Capture screenshots only when they help quickly verify a **visible product UI change**, or when requested. Reuse suitable captures from this chat. Skip nonvisual changes. **Never screenshot source code, diffs, terminal output, logs, test results, or text pages as substitute evidence.** Actual UI containing text is fine when demonstrating visual behavior. Images are never required per proposal or block.
+For useful visible product UI evidence, requested screenshots, or large-review delegation, read [evidence and workers](references/evidence.md). Screenshots are optional; keep review data/private paths outside source control and release bundles.
 
-Choose a few representative UI states. Use an already running product or its approved launch workflow; do not build isolated proposal states or launch infrastructure for review decoration. Screenshot work starts after the diff is open and does not block explanations. Inspect pixels for private information. Link images to blocks only where directly demonstrated. For actual workspace captures, use `scope: "combined"`, `phase: "after"`, the capture fingerprint, and an honest “Combined workspace” caption disclosing relevant outside changes. Exact proposal-state images use validation’s state IDs without altering source/index.
-
-For large reviews, narrow explanation workers can handle independent file groups using only their blocks, relevant code, and known rationale. When UI evidence is useful, a focused screenshot worker (Terra 6.1 where available) can capture specified product states while notes are published. Give workers explicit ownership and compact context, not the full chat. Workers return notes or image paths/captions; only the coordinator assigns proposals and writes revisions. Avoid delegation overhead for small reviews and rediscovery of known stage plans.
-
-## Browsing and storage
-
-Ordinary diffs work without metadata. Reviews contain collapsible proposed commits and their files; menus expose history, Archive, and Discard. `reviews list --all true --state all` and Settings → Reviews show the full library. Use `projects`, `repositories`, `view`, and `reviews show|focus` for navigation.
-
-The app imports image pixels into private storage. Remove temporary originals/input JSON after successful import/submission. Keep review data, private paths, and project identifiers out of source control and release bundles. Use `storage` for separate image/text retention and purge previews; read the contract before deletion. Never purge or choose retention without a user request. `context prepare|read|copy` creates a local prompt without transmitting it. Ask before global installation or machine configuration changes.
+Remove temporary JSON/images after successful submission/import. For storage, retention, purge, or copied-context operations, read the contract's relevant section first. Purge/retention changes require user request; ask before global installation or machine configuration.
