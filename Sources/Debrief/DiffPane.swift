@@ -19,10 +19,10 @@ struct DiffPane: View {
                 }
                 .labelsHidden().pickerStyle(.segmented).frame(width: 132)
                 Toggle(isOn: $store.collapseUnchanged) { Image(systemName: "arrow.down.right.and.arrow.up.left") }
-                    .toggleStyle(.button).help("Toggle Collapse Unchanged Regions")
+                    .toggleStyle(IconToggleStyle()).help("Toggle Collapse Unchanged Regions")
                     .accessibilityLabel("Collapse Unchanged Regions")
                 Toggle(isOn: $store.wrap) { Image(systemName: "arrow.turn.down.left") }
-                    .toggleStyle(.button).help("Wrap long lines").accessibilityLabel("Wrap lines")
+                    .toggleStyle(IconToggleStyle()).help("Wrap long lines").accessibilityLabel("Wrap lines")
                 HStack(spacing: 6) {
                     Button { store.navigate(-1) } label: { Image(systemName: "chevron.up") }
                         .help("Previous change (⌥↑)").accessibilityLabel("Previous change")
@@ -46,7 +46,7 @@ struct DiffPane: View {
                     }
                 }
                 .font(.system(size: 10, weight: .medium)).foregroundStyle(.secondary)
-                .padding(.horizontal, 16).frame(height: 28).background(.quaternary.opacity(0.35))
+                .padding(.horizontal, 14).frame(height: 28).background(.quaternary.opacity(0.35))
                 Divider()
             }
             ZStack {
@@ -72,8 +72,12 @@ struct DiffPane: View {
                     } description: { Text(notice) }
                     .frame(maxWidth: .infinity, maxHeight: .infinity).background(Color(reviewHex: palette.background))
                 } else if store.document == nil {
-                    ContentUnavailableView {
-                        Label("Select a file to review", systemImage: "doc.text.magnifyingglass")
+                    ZStack {
+                        if !store.repositories.isEmpty {
+                            ContentUnavailableView {
+                                Label("Select a file to review", systemImage: "doc.text.magnifyingglass")
+                            }
+                        }
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity).background(Color(reviewHex: palette.background))
                 }
@@ -81,5 +85,23 @@ struct DiffPane: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .background(Color(reviewHex: palette.background))
+    }
+}
+
+/// Borderless icon toggle that marks its on state with the theme tint, like the segmented pickers.
+/// `.toggleStyle(.button)` ignores `.tint` and draws the system accent instead.
+struct IconToggleStyle: ToggleStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        Button { configuration.isOn.toggle() } label: {
+            configuration.label
+                .foregroundStyle(configuration.isOn ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
+                .frame(width: 26, height: 22)
+                .background(configuration.isOn ? AnyShapeStyle(.tint.opacity(0.2)) : AnyShapeStyle(.clear),
+                            in: RoundedRectangle(cornerRadius: 5))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(.isToggle)
+        .accessibilityValue(configuration.isOn ? "On" : "Off")
     }
 }

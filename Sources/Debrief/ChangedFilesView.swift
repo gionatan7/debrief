@@ -9,8 +9,9 @@ struct ChangedFilesView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack {
-                Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+            // Icons and text continue the rows' columns: 26 pt icon edge, then 16 pt icon + 7 pt gap.
+            HStack(spacing: 7) {
+                Image(systemName: "magnifyingglass").foregroundStyle(.secondary).frame(width: 16)
                 TextField("Filter files", text: $store.filter).textFieldStyle(.plain)
                 if !store.filter.isEmpty {
                     Button { store.filter = "" } label: { Image(systemName: "xmark.circle.fill") }
@@ -18,47 +19,50 @@ struct ChangedFilesView: View {
                         .accessibilityLabel("Clear file filter")
                 }
                 Toggle(isOn: $store.fileTree) { Image(systemName: "list.bullet.indent") }
-                    .toggleStyle(.button).controlSize(.small)
+                    .toggleStyle(IconToggleStyle())
                     .help(store.fileTree ? "Show files as list" : "Show files as tree")
                     .accessibilityLabel("Display files as tree")
                     .accessibilityIdentifier("toggle-file-tree")
             }
-            .padding(12)
+            .padding(.leading, 26).padding(.trailing, 10).frame(height: 46)
             Divider()
             if store.comparison == .baseline {
-                HStack {
-                    Image(systemName: "point.topleft.down.to.point.bottomright.curvepath").foregroundStyle(.secondary)
+                HStack(spacing: 7) {
+                    Image(systemName: "point.topleft.down.to.point.bottomright.curvepath").foregroundStyle(.secondary).frame(width: 16)
                     TextField("Commit or branch", text: $store.baselineInput)
                         .textFieldStyle(.plain)
                         .onSubmit { Task { await store.selectComparison(.baseline, baseline: store.baselineInput) } }
                     Button("Compare") { Task { await store.selectComparison(.baseline, baseline: store.baselineInput) } }.controlSize(.small)
                 }
-                .padding(12)
+                .padding(.leading, 26).padding(.trailing, 10).padding(.vertical, 12)
                 Divider()
             }
             List(selection: Binding(get: { store.selectedChangeID }, set: { value in Task { await store.selectChange(value) } })) {
                 ForEach(store.visibleSections) { section in
-                    Section {
-                        if store.fileTree {
-                            ChangedFileTree(nodes: trees[section.comparison] ?? [], expandedFolders: $expandedFolders,
-                                            revealMatches: !store.filter.isEmpty)
-                        } else {
-                            ForEach(section.changes) { change in
-                                ChangedFileRow(change: change)
-                                    .tag(change.id)
-                                    .listRowSeparator(.hidden)
-                                    .listRowInsets(EdgeInsets(top: 0, leading: 8, bottom: 0, trailing: 8))
-                                    .help(change.file.originalPath.map { "\($0) → \(change.file.path)" } ?? change.file.path)
-                            }
+                    // A plain row, not a Section header: list and tree modes styled and indented headers differently.
+                    HStack {
+                        Text(section.title)
+                        Spacer()
+                        Text(section.changes.count, format: .number).monospacedDigit()
+                    }
+                    .font(.system(size: 11, weight: .semibold)).foregroundStyle(.secondary)
+                    .frame(height: 28)
+                    .accessibilityAddTraits(.isHeader)
+                    .selectionDisabled()
+                    .listRowSeparator(.hidden)
+                    // Outline (tree) lists indent rows without a disclosure arrow by 9 pt more.
+                    .listRowInsets(EdgeInsets(top: 0, leading: store.fileTree ? 1 : 10, bottom: 0, trailing: 8))
+                    if store.fileTree {
+                        ChangedFileTree(nodes: trees[section.comparison] ?? [], expandedFolders: $expandedFolders,
+                                        revealMatches: !store.filter.isEmpty)
+                    } else {
+                        ForEach(section.changes) { change in
+                            ChangedFileRow(change: change)
+                                .tag(change.id)
+                                .listRowSeparator(.hidden)
+                                .listRowInsets(EdgeInsets(top: 0, leading: 10, bottom: 0, trailing: 8))
+                                .help(change.file.originalPath.map { "\($0) → \(change.file.path)" } ?? change.file.path)
                         }
-                    } header: {
-                        HStack {
-                            Text(section.title)
-                            Spacer()
-                            Text(section.changes.count, format: .number).monospacedDigit()
-                        }
-                        .font(.system(size: 11, weight: .semibold))
-                        .textCase(nil)
                     }
                 }
             }
@@ -71,8 +75,11 @@ struct ChangedFilesView: View {
                 else if let error = store.fileError {
                     Text(error).font(.callout).foregroundStyle(.secondary).textSelection(.enabled).padding(20)
                 } else if store.files.isEmpty {
-                    ContentUnavailableView {
-                        Label(store.repository == nil ? "Select a repository" : "No changes", systemImage: store.repository == nil ? "shippingbox" : "checkmark.circle")
+                    // A project without repositories is already explained in the sidebar.
+                    if store.repository != nil {
+                        ContentUnavailableView("No changes", systemImage: "checkmark.circle")
+                    } else if !store.repositories.isEmpty {
+                        ContentUnavailableView("Select a repository", systemImage: "shippingbox")
                     }
                 } else if store.visibleFiles.isEmpty {
                     Text("No matching files").foregroundStyle(.secondary)
@@ -86,7 +93,7 @@ struct ChangedFilesView: View {
                     Label("Conflicts", systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
                 }
             }
-            .font(.caption).foregroundStyle(.secondary).padding(12)
+            .font(.caption).foregroundStyle(.secondary).padding(.leading, 26).padding(.trailing, 10).padding(.vertical, 12)
         }
         .background(Color(reviewHex: palette.sidebar))
         .onChange(of: store.visibleSections, initial: true) { if store.fileTree { rebuildTrees() } }
@@ -166,7 +173,7 @@ private struct ChangedFileRow: View {
                 if showPath && !change.file.parent.isEmpty {
                     Text(change.file.parent)
                         .font(.system(size: 11)).foregroundStyle(.secondary)
-                        .lineLimit(1).truncationMode(.middle)
+                        .lineLimit(1).truncationMode(.head)
                 }
                 Spacer(minLength: 0)
             }
@@ -196,7 +203,7 @@ private struct FileTypeIcon: View {
         case "xml", "html", "svg":
             Text("<>").font(.system(size: 10, weight: .semibold, design: .monospaced)).foregroundStyle(.orange)
         case "md":
-            Image(systemName: "arrow.down.to.line").font(.system(size: 12, weight: .semibold)).foregroundStyle(.cyan)
+            Text("MD").font(.system(size: 9, weight: .bold, design: .monospaced)).foregroundStyle(.cyan)
         case "swift":
             Image(systemName: "swift").foregroundStyle(.orange)
         case "css":

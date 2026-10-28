@@ -13,7 +13,7 @@ struct ReviewNavigator: View {
                 Text("Choose a review").tag(nil as String?)
                 ForEach(store.reviewSummaries) { review in Text(review.title).tag(Optional(review.id)) }
             }
-            .labelsHidden().padding(12).accessibilityLabel("Review")
+            .labelsHidden().padding(.horizontal, 10).frame(height: 46).accessibilityLabel("Review")
             Divider()
             if let review = store.activeReview {
                 List(selection: Binding(get: { store.selectedProposalID }, set: { id in
@@ -63,7 +63,7 @@ struct ReviewNavigator: View {
                                 }.frame(maxWidth: .infinity, alignment: .leading).padding(16).textSelection(.enabled)
                             }.frame(width: 420, height: 240)
                         }
-                }.padding(12)
+                }.padding(.leading, 16).padding(.trailing, 12).padding(.vertical, 12)
             } else {
                 ContentUnavailableView("No review selected", systemImage: "text.bubble", description: Text("Create a review with the Debrief CLI."))
             }
@@ -100,9 +100,9 @@ struct ReviewDetail: View {
                         Text("Split").tag(false); Text("Unified").tag(true)
                     }.labelsHidden().pickerStyle(.segmented).frame(width: 132)
                     Toggle(isOn: $store.collapseUnchanged) { Image(systemName: "arrow.down.right.and.arrow.up.left") }
-                        .toggleStyle(.button).help("Collapse Unchanged Regions").accessibilityLabel("Collapse Unchanged Regions")
+                        .toggleStyle(IconToggleStyle()).help("Collapse Unchanged Regions").accessibilityLabel("Collapse Unchanged Regions")
                     Toggle(isOn: $store.wrap) { Image(systemName: "arrow.turn.down.left") }
-                        .toggleStyle(.button).help("Wrap lines").accessibilityLabel("Wrap lines")
+                        .toggleStyle(IconToggleStyle()).help("Wrap lines").accessibilityLabel("Wrap lines")
                 }
             }
             .padding(.horizontal, 14).frame(height: 46).background(Color(reviewHex: palette.panel))

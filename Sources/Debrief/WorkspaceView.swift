@@ -81,10 +81,11 @@ private struct RepositorySidebar: View {
                     .help("Open a folder (⌘O)")
                     .accessibilityLabel("Open Folder")
             }
-            .padding(12)
+            // The picker's bezel lines up with the row selection; text and icons share a 17 pt edge.
+            .padding(.horizontal, 10).frame(height: 46)
             Divider()
             List(selection: Binding(get: { store.selectedRepositoryID }, set: { value in Task { await store.selectRepository(value) } })) {
-                Section("Repositories") {
+                Section {
                     ForEach(store.repositories) { repository in
                         RepositoryRow(repository: repository)
                             .tag(repository.id)
@@ -99,6 +100,8 @@ private struct RepositorySidebar: View {
                                 }
                             }
                     }
+                } header: {
+                    Text("Repositories").padding(.leading, 3)
                 }
             }
             .listStyle(.sidebar)
@@ -114,7 +117,7 @@ private struct RepositorySidebar: View {
             }
             if let error = store.projectError {
                 Text(error).font(.caption).foregroundStyle(.secondary)
-                    .textSelection(.enabled).padding(12)
+                    .textSelection(.enabled).padding(.horizontal, 17).padding(.vertical, 12)
             }
             Divider()
             HStack {
@@ -122,7 +125,7 @@ private struct RepositorySidebar: View {
                 Spacer()
                 Text("\(store.repositories.reduce(0) { $0 + $1.changes.count }) changes")
             }
-            .font(.caption).foregroundStyle(.secondary).padding(12)
+            .font(.caption).foregroundStyle(.secondary).padding(.horizontal, 17).padding(.vertical, 12)
         }
         .background(Color(reviewHex: palette.sidebar))
     }
@@ -139,8 +142,12 @@ private struct RepositoryRow: View {
             VStack(alignment: .leading, spacing: 5) {
                 Text(repository.name).font(.system(size: 13, weight: .medium)).lineLimit(1)
                 if !repository.branch.isEmpty {
-                    Label(repository.branch, systemImage: "arrow.triangle.branch")
-                        .font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1)
+                    // Label reserves a wider icon slot, which would indent the glyph past the name.
+                    HStack(spacing: 4) {
+                        Image(systemName: "arrow.triangle.branch")
+                        Text(repository.branch)
+                    }
+                    .font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1)
                 }
             }
             Spacer(minLength: 4)
