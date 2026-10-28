@@ -8,3 +8,4 @@ LocalData/
 *.trace
 *.profraw
 Sources/Debrief/Resources/diff.js
+Sources/Debrief/Resources/build-counts.js

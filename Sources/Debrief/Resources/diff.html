@@ -7,7 +7,8 @@
     <title>Code comparison</title>
     <style>
         html, body, #diff { margin: 0; width: 100%; height: 100%; overflow: hidden; }
-        body { background: Canvas; color: CanvasText; }
+        :root { color-scheme: light dark; background: Canvas; color: CanvasText; }
+        body { background: inherit; color: inherit; }
         .cm-mergeView { display: flex; height: 100%; overflow: hidden; }
         .cm-mergeViewEditors { display: flex; flex: 1; min-width: 0; height: 100%; }
         .cm-mergeViewEditor { flex: 1; min-width: 0; height: 100%; overflow: hidden; }

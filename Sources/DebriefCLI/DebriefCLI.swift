@@ -8,7 +8,9 @@ import DebriefControl
         if arguments.isEmpty || arguments == ["help"] || arguments == ["--help"] { print(CLIArguments.help); return }
         do {
             var request = try CLIArguments.parse(arguments)
-            if ["reviews.submit", "reviews.attach"].contains(request.operation), request.arguments["file"] == "-" {
+            if ["reviews.capture", "reviews.update", "reviews.archive", "reviews.discard", "reviews.restore"].contains(request.operation), request.arguments["thread"] == nil,
+               let thread = ProcessInfo.processInfo.environment["CODEX_THREAD_ID"], !thread.isEmpty { request.arguments["thread"] = thread }
+            if ["reviews.submit", "reviews.attach", "projects.import"].contains(request.operation), request.arguments["file"] == "-" {
                 var input = Data()
                 while let chunk = try FileHandle.standardInput.read(upToCount: min(8192, LocalControl.maximumMessage - input.count)), !chunk.isEmpty {
                     input.append(chunk)
@@ -38,7 +40,7 @@ import DebriefControl
                     let configuration = NSWorkspace.OpenConfiguration()
                     configuration.activates = true
                     var environment: [String: String] = [:]
-                    for key in ["DEBRIEF_DATA_DIR", "DEBRIEF_IMPORT_TASKPORT"] {
+                    for key in ["DEBRIEF_DATA_DIR"] {
                         if let value = ProcessInfo.processInfo.environment[key] { environment[key] = value }
                     }
                     configuration.environment = environment

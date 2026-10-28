@@ -1,75 +1,30 @@
 import SwiftUI
 
-struct ReviewNavigator: View {
+struct ReviewNavigationFooter: View {
     @Bindable var store: WorkspaceStore
-    @Environment(\.reviewPalette) private var palette
     @State private var showingValidation = false
 
     var body: some View {
-        VStack(spacing: 0) {
-            Picker("Review", selection: Binding(get: { store.activeReview?.id }, set: { id in
-                if let id { Task { do { try await store.showReview(id) } catch is CancellationError { } catch { store.reviewError = error.localizedDescription } } }
-            })) {
-                Text("Choose a review").tag(nil as String?)
-                ForEach(store.reviewSummaries) { review in Text(review.title).tag(Optional(review.id)) }
-            }
-            .labelsHidden().padding(.horizontal, 10).frame(height: 46).accessibilityLabel("Review")
-            Divider()
-            if let review = store.activeReview {
-                List(selection: Binding(get: { store.selectedProposalID }, set: { id in
-                    Task { do { try await store.showReview(review.id, proposalID: id) } catch is CancellationError { } catch { store.reviewError = error.localizedDescription } }
-                })) {
-                    Text("All captured changes").tag(nil as String?)
-                    Section("Proposed commits") {
-                        ForEach(Array(review.proposals.enumerated()), id: \.element.id) { index, proposal in
-                            HStack(alignment: .top, spacing: 8) {
-                                Text("\(index + 1)").monospacedDigit().foregroundStyle(.secondary)
-                                Text(proposal.title).lineLimit(3)
-                            }
-                            .font(.system(size: 12)).padding(.vertical, 4).tag(Optional(proposal.id))
-                        }
+        if let review = store.activeReview {
+            HStack {
+                Text("\(review.explanations.count) / \(review.files.reduce(0) { $0 + $1.blocks.count }) explained")
+                    .font(.caption).foregroundStyle(.secondary)
+                Spacer()
+                ReviewStorageMenu(store: store, reviewID: review.id)
+                Button("Validate") { Task { await store.validateReview(); showingValidation = true } }.controlSize(.small)
+                    .popover(isPresented: $showingValidation) {
+                        ScrollView {
+                            VStack(alignment: .leading, spacing: 10) {
+                                if let validation = store.reviewValidation {
+                                    Text(validation.complete ? "Complete" : "Needs attention").fontWeight(.semibold)
+                                    ForEach(validation.issues, id: \.self) { Text($0).foregroundStyle(.orange) }
+                                }
+                                if let error = store.reviewError { Text(error).foregroundStyle(.orange) }
+                            }.frame(maxWidth: .infinity, alignment: .leading).padding(16).textSelection(.enabled)
+                        }.frame(width: 420, height: 240)
                     }
-                }
-                .frame(minHeight: 100, idealHeight: 180, maxHeight: 260)
-                .scrollContentBackground(.hidden)
-                Divider()
-                List(selection: Binding(get: { store.selectedReviewFileID }, set: { id in
-                    store.selectedReviewFileID = id
-                    Task { do { try await store.loadReviewDocument() } catch is CancellationError { } catch { store.reviewError = error.localizedDescription } }
-                })) {
-                    Section("Files") {
-                        ForEach(store.reviewFiles) { file in
-                            Label(file.path, systemImage: "doc.text")
-                                .font(.system(size: 12)).lineLimit(2).truncationMode(.middle).tag(Optional(file.id))
-                        }
-                    }
-                }
-                .scrollContentBackground(.hidden).scrollIndicators(.visible)
-                Divider()
-                HStack {
-                    Text("\(review.explanations.count) / \(review.files.reduce(0) { $0 + $1.blocks.count }) explained")
-                        .font(.caption).foregroundStyle(.secondary)
-                    Spacer()
-                    ReviewStorageMenu(store: store, reviewID: review.id)
-                    Button("Validate") { Task { await store.validateReview(); showingValidation = true } }.controlSize(.small)
-                        .popover(isPresented: $showingValidation) {
-                            ScrollView {
-                                VStack(alignment: .leading, spacing: 10) {
-                                    if let validation = store.reviewValidation {
-                                        Text(validation.complete ? "Complete" : "Needs attention").fontWeight(.semibold)
-                                        ForEach(validation.issues, id: \.self) { Text($0).foregroundStyle(.orange) }
-                                    }
-                                    if let error = store.reviewError { Text(error).foregroundStyle(.orange) }
-                                }.frame(maxWidth: .infinity, alignment: .leading).padding(16).textSelection(.enabled)
-                            }.frame(width: 420, height: 240)
-                        }
-                }.padding(.leading, 16).padding(.trailing, 12).padding(.vertical, 12)
-            } else {
-                ContentUnavailableView("No review selected", systemImage: "text.bubble", description: Text("Create a review with the Debrief CLI."))
-            }
+            }.padding(.leading, 16).padding(.trailing, 12).padding(.vertical, 12)
         }
-        .background(Color(reviewHex: palette.sidebar))
-        .task { await store.reloadReviews() }
     }
 }
 
@@ -85,25 +40,55 @@ struct ReviewDetail: View {
     }
 
     var body: some View {
+        content
+            .disabled(store.activeReview == nil)
+            .accessibilityHidden(store.activeReview == nil)
+            .overlay {
+                if store.activeReview == nil {
+                    ZStack {
+                        Color(reviewHex: palette.background)
+                        if store.isLoadingReview || store.isLoadingRepositories {
+                            ProgressView().controlSize(.small)
+                        } else if let error = store.reviewError {
+                            ContentUnavailableView("Couldn’t open review", systemImage: "exclamationmark.triangle", description: Text(error))
+                        } else {
+                            ContentUnavailableView("No reviews", systemImage: "text.bubble")
+                        }
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(Color(reviewHex: palette.background))
+            .sheet(isPresented: Binding(get: { store.reviewTab == "screenshots" }, set: { if !$0 { store.reviewTab = "diff" } })) {
+                ReviewScreenshots(store: store)
+                    .frame(minWidth: 760, idealWidth: 1040, minHeight: 520, idealHeight: 740)
+                    .environment(\.reviewPalette, palette)
+                    .preferredColorScheme(store.theme.colorScheme)
+            }
+            .onChange(of: store.selectedReviewFileID) { dismissHover() }
+            .onChange(of: store.selectedProposalID) { dismissHover() }
+            .onChange(of: store.reviewTab) { dismissHover() }
+            .onDisappear { dismissHover() }
+    }
+
+    private var content: some View {
         VStack(spacing: 0) {
             HStack {
-                Text(store.reviewTab == "screenshots" ? "Screenshots" : store.reviewDocument?.path ?? store.activeReview?.title ?? "Review")
+                Text(store.reviewDocument?.path ?? store.activeReview?.title ?? store.currentRepositoryReview?.title ?? "Review")
                     .font(.system(size: 12, weight: .medium)).lineLimit(1).truncationMode(.middle)
+                LineChangeBadge(stats: store.selectedReviewFileStatistics)
                 Spacer()
-                Picker("Review tab", selection: $store.reviewTab) {
-                    Text("Diff").tag("diff")
-                    Text("Screenshots").tag("screenshots")
-                }.labelsHidden().pickerStyle(.segmented).frame(width: 185)
-                if store.reviewTab == "diff" {
-                    CopyPromptMenu(store: store)
-                    Picker("Diff layout", selection: $store.unified) {
-                        Text("Split").tag(false); Text("Unified").tag(true)
-                    }.labelsHidden().pickerStyle(.segmented).frame(width: 132)
-                    Toggle(isOn: $store.collapseUnchanged) { Image(systemName: "arrow.down.right.and.arrow.up.left") }
-                        .toggleStyle(IconToggleStyle()).help("Collapse Unchanged Regions").accessibilityLabel("Collapse Unchanged Regions")
-                    Toggle(isOn: $store.wrap) { Image(systemName: "arrow.turn.down.left") }
-                        .toggleStyle(IconToggleStyle()).help("Wrap lines").accessibilityLabel("Wrap lines")
-                }
+                Button { store.reviewTab = "screenshots" } label: {
+                    Label("Screenshots (\(store.visibleReviewEvidence.count))", systemImage: "photo.on.rectangle")
+                }.buttonStyle(.borderless).help("Open screenshot gallery").accessibilityLabel("Open screenshot gallery")
+                CopyPromptMenu(store: store)
+                Picker("Diff layout", selection: $store.unified) {
+                    Text("Split").tag(false); Text("Unified").tag(true)
+                }.labelsHidden().pickerStyle(.segmented).frame(width: 132)
+                Toggle(isOn: $store.collapseUnchanged) { Image(systemName: "arrow.down.right.and.arrow.up.left") }
+                    .toggleStyle(IconToggleStyle()).help("Collapse Unchanged Regions").accessibilityLabel("Collapse Unchanged Regions")
+                Toggle(isOn: $store.wrap) { Image(systemName: "arrow.turn.down.left") }
+                    .toggleStyle(IconToggleStyle()).help("Wrap lines").accessibilityLabel("Wrap lines")
             }
             .padding(.horizontal, 14).frame(height: 46).background(Color(reviewHex: palette.panel))
             Divider()
@@ -112,8 +97,12 @@ struct ReviewDetail: View {
                     Text(proposal.purpose).font(.callout).textSelection(.enabled)
                     if proposal.message != proposal.title {
                         DisclosureGroup("Commit message") {
-                            Text(proposal.message).font(.system(.caption, design: .monospaced))
-                                .frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled)
+                            // Unbounded, the expanded message pushed the whole window's layout out of view.
+                            ScrollView {
+                                Text(proposal.message).font(.system(.caption, design: .monospaced))
+                                    .frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled)
+                            }
+                            .frame(maxHeight: 160).scrollIndicators(.visible)
                         }.font(.caption)
                     }
                 }.frame(maxWidth: .infinity, alignment: .leading).padding(12).background(Color(reviewHex: palette.panel))
@@ -123,28 +112,21 @@ struct ReviewDetail: View {
                 Text(error).font(.caption).foregroundStyle(.orange).textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .leading).padding(8)
             }
-            if store.reviewTab == "screenshots" {
-                ReviewScreenshots(store: store)
-            } else {
-                VSplitView {
-                    diff.frame(minHeight: 200)
-                    ReviewCommentPanel(store: store)
-                        .frame(minHeight: store.reviewCommentsExpanded ? 140 : 36,
-                               idealHeight: store.reviewCommentsExpanded ? 220 : 36,
-                               maxHeight: store.reviewCommentsExpanded ? 420 : 36)
-                }
+            VSplitView {
+                diff.frame(minHeight: 200)
+                ReviewCommentPanel(store: store, onOpenScreenshot: openScreenshot)
+                    .frame(minHeight: store.reviewCommentsExpanded ? 140 : 36,
+                           idealHeight: store.reviewCommentsExpanded ? 220 : 36,
+                           maxHeight: store.reviewCommentsExpanded ? 420 : 36)
             }
-        }.background(Color(reviewHex: palette.background))
-            .onChange(of: store.selectedReviewFileID) { dismissHover() }
-            .onChange(of: store.selectedProposalID) { dismissHover() }
-            .onChange(of: store.reviewTab) { dismissHover() }
-            .onDisappear { dismissHover() }
+        }
     }
 
     private var diff: some View {
         ZStack {
             DiffWebView(document: store.reviewDocument, unified: store.unified, wrap: store.wrap,
-                        collapseUnchanged: store.collapseUnchanged, theme: store.theme, preserveContent: false,
+                        collapseUnchanged: store.collapseUnchanged, theme: store.theme,
+                        preserveContent: store.isLoadingReview || store.isLoadingRepositories,
                         navigationRequest: store.navigationRequest, navigationDirection: store.navigationDirection,
                         hints: store.reviewHints, focusLine: store.reviewFocusLine, focusRequest: store.reviewFocusRequest,
                         onSelectBlock: { id, anchor in
@@ -152,7 +134,9 @@ struct ReviewDetail: View {
                 showHover(id, anchor: anchor)
             }, onHoverBlock: { showHover($0, anchor: $1) }, onEndHover: scheduleHoverDismiss,
                         onVisibleBlock: { store.selectReviewBlock($0, reveal: false) }) { store.reviewError = $0 }
-            if let notice = store.reviewDocument?.notice {
+            if let document = store.reviewDocument, document.images != nil {
+                ImageFilePreview(document: document).background(Color(reviewHex: palette.background))
+            } else if let notice = store.reviewDocument?.notice {
                 ContentUnavailableView("File-level change", systemImage: "doc", description: Text(notice))
                     .frame(maxWidth: .infinity, maxHeight: .infinity).background(Color(reviewHex: palette.background))
             } else if store.reviewDocument == nil {
@@ -162,7 +146,7 @@ struct ReviewDetail: View {
         }
         .popover(item: $explanation, attachmentAnchor: .rect(.rect(explanation?.anchor ?? .zero)), arrowEdge: .leading) { selection in
             if let block = store.reviewBlocks.first(where: { $0.id == selection.id }) {
-                ReviewExplanationPopup(store: store, block: block)
+                ReviewExplanationPopup(store: store, block: block, onOpenScreenshot: openScreenshot)
                     .onHover { inside in
                         if inside { hoverDismissTask?.cancel() }
                         else { scheduleHoverDismiss() }
@@ -187,10 +171,22 @@ struct ReviewDetail: View {
     }
 
     private func dismissHover() { hoverDismissTask?.cancel(); explanation = nil }
+
+    private func openScreenshot(_ id: String) {
+        dismissHover()
+        store.selectedReviewEvidenceID = id
+        let reviewID = store.activeReview?.id
+        Task { @MainActor in
+            await Task.yield()
+            guard store.activeReview?.id == reviewID else { return }
+            store.reviewTab = "screenshots"
+        }
+    }
 }
 
 private struct ReviewCommentPanel: View {
     @Bindable var store: WorkspaceStore
+    let onOpenScreenshot: (String) -> Void
     @Environment(\.reviewPalette) private var palette
 
     var body: some View {
@@ -216,7 +212,7 @@ private struct ReviewCommentPanel: View {
             }.font(.system(size: 12)).padding(.horizontal, 12).frame(height: 36)
             if store.reviewCommentsExpanded {
                 Divider()
-                if let block { ReviewExplanationContent(store: store, block: block).id(block.id) }
+                if let block { ReviewExplanationContent(store: store, block: block, onOpenScreenshot: onOpenScreenshot).id(block.id) }
                 else { Text("Select a captured file to see its explanation.").foregroundStyle(.secondary).frame(maxWidth: .infinity, maxHeight: .infinity) }
             }
         }.background(Color(reviewHex: palette.panel))
@@ -234,6 +230,7 @@ private struct ReviewCommentPanel: View {
 private struct ReviewExplanationPopup: View {
     @Bindable var store: WorkspaceStore
     let block: ReviewBlock
+    let onOpenScreenshot: (String) -> Void
     @Environment(\.dismiss) private var dismiss
     @Environment(\.reviewPalette) private var palette
 
@@ -248,8 +245,8 @@ private struct ReviewExplanationPopup: View {
                     .buttonStyle(.plain).help("Close explanation").accessibilityLabel("Close explanation")
             }.padding(12)
             Divider()
-            ReviewExplanationContent(store: store, block: block)
-        }.font(.system(size: 12)).frame(width: 440, height: 340)
+            ReviewExplanationContent(store: store, block: block, onOpenScreenshot: onOpenScreenshot)
+        }.font(.system(size: 12)).frame(width: 660, height: 380)
             .foregroundStyle(Color(reviewHex: palette.foreground)).background(Color(reviewHex: palette.panel))
     }
 }
@@ -257,33 +254,43 @@ private struct ReviewExplanationPopup: View {
 private struct ReviewExplanationContent: View {
     @Bindable var store: WorkspaceStore
     let block: ReviewBlock
+    let onOpenScreenshot: (String) -> Void
 
     var body: some View {
         let note = store.activeReview?.explanations.first { $0.blockID == block.id }
         ScrollView {
-            VStack(alignment: .leading, spacing: 10) {
+            Grid(alignment: .topLeading, horizontalSpacing: 16, verticalSpacing: 12) {
                 if let note {
-                    Text("What").fontWeight(.semibold)
-                    Text(note.what).fixedSize(horizontal: false, vertical: true)
-                    Text("Why").fontWeight(.semibold).padding(.top, 6)
-                    Text(note.why).fixedSize(horizontal: false, vertical: true)
-                } else { Text("This block needs a What/Why explanation.").foregroundStyle(.secondary) }
+                    GridRow(alignment: .top) {
+                        Text("What").fontWeight(.semibold).foregroundStyle(.secondary).frame(width: 44, alignment: .leading)
+                        Text(note.what).frame(maxWidth: .infinity, alignment: .leading).fixedSize(horizontal: false, vertical: true)
+                    }
+                    GridRow(alignment: .top) {
+                        Text("Why").fontWeight(.semibold).foregroundStyle(.secondary).frame(width: 44, alignment: .leading)
+                        Text(note.why).frame(maxWidth: .infinity, alignment: .leading).fixedSize(horizontal: false, vertical: true)
+                    }
+                } else {
+                    Text("No explanation for this block.").foregroundStyle(.secondary).gridCellColumns(2)
+                }
                 if let review = store.activeReview {
                     let images = review.evidence.filter { ($0.blockIDs ?? []).contains(block.id) }
                     if !images.isEmpty {
-                        ScrollView(.horizontal) {
-                            LazyHStack(alignment: .top, spacing: 12) {
-                                ForEach(images) { item in
-                                    EvidenceThumbnail(library: store.reviewLibrary, reviewID: review.id, evidence: item, state: store.reviewValidation?.evidenceStatus[item.id]) {
-                                        store.selectedReviewEvidenceID = item.id
-                                        store.reviewTab = "screenshots"
+                        GridRow(alignment: .top) {
+                            Color.clear.frame(width: 44, height: 0)
+                            ScrollView(.horizontal) {
+                                LazyHStack(alignment: .top, spacing: 12) {
+                                    ForEach(images) { item in
+                                        EvidenceThumbnail(library: store.reviewLibrary, reviewID: review.id, evidence: item, state: store.reviewValidation?.evidenceStatus[item.id]) {
+                                            onOpenScreenshot(item.id)
+                                        }
                                     }
                                 }
-                            }
-                        }.frame(height: 155)
+                            }.frame(height: 155).gridCellUnsizedAxes(.horizontal)
+                        }
                     }
                 }
             }.font(.system(size: 12)).frame(maxWidth: .infinity, alignment: .leading).padding(16).textSelection(.enabled)
+
         }.scrollIndicators(.visible)
     }
 }

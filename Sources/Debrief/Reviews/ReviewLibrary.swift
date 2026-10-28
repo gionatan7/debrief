@@ -8,21 +8,39 @@ actor ReviewLibrary {
     let directory: URL
     var cached: ReviewRecord?
     var busy = Set<String>()
+    var replayValidationCache: (key: String, sequence: String, states: [ProposalState], issues: [String])?
 
     init(directory: URL = ControlPaths.directory) { self.directory = directory.appendingPathComponent("Reviews", isDirectory: true) }
 
     func list() throws -> [ReviewSummary] {
         guard FileManager.default.fileExists(atPath: directory.path) else { return [] }
+        let states = try reviewLifecycles()
         return try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
-            .compactMap { url in
+            .compactMap { url -> (summary: ReviewSummary, created: Date)? in
                 guard (try? identifier(url.lastPathComponent)) != nil,
-                      (try? FileManager.default.attributesOfItem(atPath: url.path)[.type] as? FileAttributeType) == .typeDirectory else { return nil }
+                      let attributes = try? FileManager.default.attributesOfItem(atPath: url.path),
+                      attributes[.type] as? FileAttributeType == .typeDirectory else { return nil }
+                let created = attributes[.creationDate] as? Date ?? .distantPast
                 if let data = try? Data(contentsOf: url.appendingPathComponent("summary.json")),
-                   let summary = try? JSONDecoder().decode(ReviewSummary.self, from: data) { return summary }
+                   let summary = try? JSONDecoder().decode(ReviewSummary.self, from: data) { return (summary, created) }
                 guard let data = try? Data(contentsOf: url.appendingPathComponent("review.json")),
                       let record = try? JSONDecoder().decode(ReviewRecord.self, from: data) else { return nil }
-                return ReviewSummary(record)
-            }.sorted { $0.createdAt > $1.createdAt }
+                let summary = ReviewSummary(record)
+                if let encoded = try? JSONEncoder().encode(summary) { try? write(encoded, to: url.appendingPathComponent("summary.json")) }
+                return (summary, created)
+            }.sorted {
+                if $0.summary.createdAt != $1.summary.createdAt { return $0.summary.createdAt > $1.summary.createdAt }
+                // Captures within one second still have an immutable filesystem creation order.
+                if $0.created != $1.created { return $0.created > $1.created }
+                return $0.summary.id > $1.summary.id
+            }.map {
+                var summary = $0.summary
+                let lifecycle = states[summary.groupID]
+                summary.state = lifecycle?.state ?? .active
+                summary.stateChangedAt = lifecycle?.changedAt
+                summary.committedRevisions = lifecycle?.commits ?? []
+                return summary
+            }
     }
 
     func load(_ id: String) throws -> ReviewRecord {
@@ -36,12 +54,13 @@ actor ReviewLibrary {
     }
 
     func capture(repository: Repository, comparison: Comparison, baseline: String?, title: String,
-                 paths: [String]?, mutationID: String) async throws -> ReviewRecord {
+                 paths: [String]?, mutationID: String, threadID: String? = nil) async throws -> ReviewRecord {
+        if let threadID, threadID.isEmpty || threadID.utf8.count > 512 { throw ControlError("Thread identity must contain 1–512 bytes.") }
         guard !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, title.utf8.count <= 1024 else { throw ControlError("Review title must contain 1–1024 bytes of text.") }
         guard UUID(uuidString: mutationID) != nil else { throw ControlError("--mutation-id must be a UUID; reuse it only for the same capture request.") }
         let id = String(ControlPaths.digest(Data(mutationID.lowercased().utf8)).prefix(32))
         let requestDigest = ReviewText.fingerprint([(repository.directory, comparison.rawValue), ("baseline", baseline ?? ""),
-                                                   ("title", title), ("paths", (paths ?? []).sorted().joined(separator: "\0"))])
+                                                   ("title", title), ("paths", (paths ?? []).sorted().joined(separator: "\0"))] + (threadID.map { [("thread", $0)] } ?? []))
         if let existing = try? load(id) {
             guard existing.captureRequestDigest == requestDigest else { throw ControlError("This mutation ID belongs to a different capture request.") }
             return existing
@@ -98,16 +117,32 @@ actor ReviewLibrary {
         let record = ReviewRecord(version: 1, id: id, title: title, repository: repository.directory, repositoryName: repository.name,
                                   comparison: comparison.rawValue, baseline: resolved, head: repository.head,
                                   createdAt: ISO8601DateFormatter().string(from: Date()), fingerprint: fingerprint, captureRequestDigest: requestDigest,
-                                  files: captured, revision: 1, proposals: [], explanations: [], evidence: [], mutations: [])
+                                  files: captured, revision: 1, proposals: [], explanations: [], evidence: [], mutations: [], threadID: threadID)
         guard try await sourceState(record) != "stale" else { throw ControlError("Files changed during capture. Retry with a new mutation ID.") }
         try persist(record)
         committed = true
         return record
     }
 
-    func document(reviewID: String, fileID: String, proposalID: String? = nil) throws -> DiffDocument {
+    func document(reviewID: String, fileID: String, proposalID: String? = nil) async throws -> DiffDocument {
         let review = try load(reviewID)
         guard let file = review.files.first(where: { $0.id == fileID }) else { throw ControlError("File not found in this review.") }
+        if ImageContent.supports(file.path), let comparison = Comparison(rawValue: review.comparison) {
+            do {
+                let repository = Repository(name: review.repositoryName, directory: review.repository, head: review.head)
+                let changed = ChangedFile(path: file.path, originalPath: file.oldPath, indexStatus: file.oldMode == nil ? "?" : "M", worktreeStatus: "M")
+                let source = try await GitService.document(changed, in: repository, comparison: comparison, baseline: review.baseline, recordDigests: true)
+                if var images = source.images {
+                    // Show only bytes whose digest matches the immutable capture, never a newer working image.
+                    if source.originalDigest != file.originalDigest { images.original = nil }
+                    if source.modifiedDigest != file.modifiedDigest { images.modified = nil }
+                    if images.original != nil || images.modified != nil {
+                        return DiffDocument(path: file.path, originalLabel: "Captured original", modifiedLabel: "Captured result", notice: file.notice, images: images)
+                    }
+                }
+            } catch is CancellationError { throw CancellationError() }
+            catch { /* Captured text and the unsupported-file notice remain available offline. */ }
+        }
         let before = try content(reviewID, file.id, side: "before")
         let after = try content(reviewID, file.id, side: "after")
         if let proposalID {
@@ -132,13 +167,26 @@ actor ReviewLibrary {
         let data = try encoder.encode(input)
         var record = try load(input.reviewID)
         if try mutationExists(input.mutationID, data: data, in: record) { return record }
+        try requireActive(record)
         guard input.version == 1, input.expectedRevision == record.revision else { throw ControlError("Review revision conflict. Read reviews show and update expectedRevision.") }
+        guard Set(input.proposals.map(\.id)).count == input.proposals.count,
+              Set(input.explanations.map(\.blockID)).count == input.explanations.count else { throw ControlError("Submission entries must have unique IDs.") }
+        var proposals = input.merge == true ? record.proposals : []
+        var explanations = input.merge == true ? record.explanations : []
+        for proposal in input.proposals {
+            if let index = proposals.firstIndex(where: { $0.id == proposal.id }) { proposals[index] = proposal }
+            else { proposals.append(proposal) }
+        }
+        for note in input.explanations {
+            if let index = explanations.firstIndex(where: { $0.blockID == note.blockID }) { explanations[index] = note }
+            else { explanations.append(note) }
+        }
         let blocks = Set(record.files.flatMap(\.blocks).map(\.id))
-        let ids = input.proposals.map(\.id)
-        guard Set(ids).count == ids.count, ids.allSatisfy(validName), input.proposals.count <= 256 else { throw ControlError("Use up to 256 proposals with unique short alphanumeric IDs.") }
+        let ids = proposals.map(\.id)
+        guard Set(ids).count == ids.count, ids.allSatisfy(validName), proposals.count <= 256 else { throw ControlError("Use up to 256 proposals with unique short alphanumeric IDs.") }
         var assigned = Set<String>()
         var earlier = Set<String>()
-        for proposal in input.proposals {
+        for proposal in proposals {
             guard !proposal.message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, proposal.message.utf8.count <= 8192,
                   !proposal.purpose.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, proposal.purpose.utf8.count <= 4096,
                   !proposal.blockIDs.isEmpty, proposal.dependsOn.allSatisfy(earlier.contains) else { throw ControlError("Each proposal needs a message, purpose, blocks, and only earlier dependencies.") }
@@ -149,14 +197,16 @@ actor ReviewLibrary {
         }
         let kinds = Set(["bug", "feature", "refactor", "test", "docs", "formatting", "other"])
         var explained = Set<String>()
-        for note in input.explanations {
+        for note in explanations {
             guard blocks.contains(note.blockID), explained.insert(note.blockID).inserted, kinds.contains(note.kind),
                   !note.what.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, !note.why.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
                   note.what.utf8.count <= 4096, note.why.utf8.count <= 4096 else { throw ControlError("Each explanation needs a unique captured block ID, kind, and nonempty What/Why fields of at most 4 KiB each.") }
         }
-        record.proposals = input.proposals
-        record.explanations = input.explanations
-        _ = try ReviewReplay.build(record, originals: originals(record))
+        let changedProposals = record.proposals != proposals
+        record.proposals = proposals
+        record.explanations = explanations
+        // Explanation batches only change metadata; their proposals were checked when published.
+        if changedProposals { _ = try ReviewReplay.build(record, originals: originals(record)) }
         let removed = record.evidence.filter { !Set(ids).contains($0.proposalID) }
         record.evidence.removeAll { !Set(ids).contains($0.proposalID) }
         try finishMutation(&record, mutationID: input.mutationID, data: data)
@@ -169,6 +219,7 @@ actor ReviewLibrary {
         let data = try encoder.encode(input)
         var record = try load(input.reviewID)
         if try mutationExists(input.mutationID, data: data, in: record) { return record }
+        try requireActive(record)
         guard input.expectedRevision == record.revision else { throw ControlError("Review revision conflict. Inspect the current revision before attaching evidence.") }
         guard record.evidence.count < 1024, record.proposals.contains(where: { $0.id == input.proposalID }),
               ["proposal", "combined"].contains(input.scope), ["before", "after"].contains(input.phase),
@@ -233,15 +284,24 @@ actor ReviewLibrary {
         var states: [ProposalState] = []
         do {
             let before = try originals(record)
-            let replays = try ReviewReplay.build(record, originals: before)
-            states = replays.map(\.state)
-            try await ReviewReplay.verify(replays, originals: before, files: record.files)
-            sequence = "patches_apply_in_order"
-            if unassigned.isEmpty {
-                for file in record.files {
-                    let last = replays.flatMap(\.files).last { $0.file.id == file.id }?.after ?? before[file.id] ?? ""
-                    if last != (try content(id, file.id, side: "after")) { issues.append("Proposal sequence does not reproduce \(file.path).") }
+            let after = try Dictionary(uniqueKeysWithValues: record.files.map { ($0.id, try content(id, $0.id, side: "after")) })
+            let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]
+            let key = ReviewText.fingerprint([("review", id), ("fingerprint", record.fingerprint), ("proposals", String(decoding: try encoder.encode(record.proposals), as: UTF8.self))]
+                + record.files.map { ($0.id, ControlPaths.digest(Data((before[$0.id] ?? "").utf8)) + ControlPaths.digest(Data((after[$0.id] ?? "").utf8))) })
+            if let cached = replayValidationCache, cached.key == key {
+                states = cached.states; sequence = cached.sequence; issues = cached.issues
+            } else {
+                let replays = try ReviewReplay.build(record, originals: before)
+                states = replays.map(\.state)
+                try await ReviewReplay.verify(replays, originals: before, files: record.files)
+                sequence = "patches_apply_in_order"
+                if unassigned.isEmpty {
+                    for file in record.files {
+                        let last = replays.flatMap(\.files).last { $0.file.id == file.id }?.after ?? before[file.id] ?? ""
+                        if last != after[file.id] { issues.append("Proposal sequence does not reproduce \(file.path).") }
+                    }
                 }
+                replayValidationCache = (key, sequence, states, issues)
             }
         } catch is CancellationError { throw CancellationError() }
         catch { sequence = "failed_or_unsupported"; issues.append(error.localizedDescription) }
@@ -254,16 +314,12 @@ actor ReviewLibrary {
             let intact = (try? Data(contentsOf: url)).map(ControlPaths.digest) == item.digest
             evidenceStatus[item.id] = intact && item.stateID == expected ? "matches_captured_state_agent_supplied" : "stale_or_missing"
         }
-        let missingScreenshots = record.proposals.filter { proposal in
-            !record.evidence.contains { $0.proposalID == proposal.id && $0.phase == "after" && evidenceStatus[$0.id] == "matches_captured_state_agent_supplied" }
-        }.map(\.id)
         let source: String
         do { source = try await sourceState(record) }
         catch is CancellationError { throw CancellationError() }
         catch { source = "unavailable" }
         if !unexplained.isEmpty { issues.append("\(unexplained.count) blocks lack What/Why explanations.") }
         if !unassigned.isEmpty { issues.append("\(unassigned.count) blocks are not assigned to a proposed commit.") }
-        if !missingScreenshots.isEmpty { issues.append("\(missingScreenshots.count) proposals lack a current after screenshot.") }
         if source != "matches" { issues.append("Repository comparison is \(source). Captured material is retained for review.") }
         try Task.checkCancellation()
         // A concurrent submission must not inherit a validation result from an older revision.
@@ -271,7 +327,7 @@ actor ReviewLibrary {
         return ReviewValidation(reviewID: id, revision: record.revision, fingerprint: record.fingerprint, sourceState: source,
                                 sequence: sequence, complete: issues.isEmpty && !record.proposals.isEmpty, issues: issues,
                                 unexplainedBlockIDs: unexplained, unassignedBlockIDs: unassigned,
-                                proposalsMissingScreenshots: missingScreenshots, proposalStates: states, evidenceStatus: evidenceStatus)
+                                proposalStates: states, evidenceStatus: evidenceStatus)
     }
 
     func sourceState(_ record: ReviewRecord) async throws -> String {
@@ -290,7 +346,7 @@ actor ReviewLibrary {
             let newMode = comparison == .staged ? newModes[file.path] : workingMode(record.repository + "/" + file.path, submodule: currentFile.isSubmodule)
             if oldModes[file.oldPath ?? file.path] != file.oldMode || newMode != file.newMode { return "stale" }
             if file.originalDigest == nil || file.modifiedDigest == nil { verified = false }
-            else if document.originalDigest != file.originalDigest || document.modifiedDigest != file.modifiedDigest { return "stale" }
+            else if document.originalDigest != file.originalDigest || document.modifiedDigest != (file.sourceModifiedDigest ?? file.modifiedDigest) { return "stale" }
         }
         return verified ? "matches" : "unverified"
     }
@@ -384,7 +440,7 @@ actor ReviewLibrary {
         }
         return result
     }
-    private func blocks(fileID: String, document: DiffDocument, folder: URL) async throws -> [ReviewBlock] {
+    func blocks(fileID: String, document: DiffDocument, folder: URL) async throws -> [ReviewBlock] {
         let result = try await CommandRunner.run("/usr/bin/git", ["diff", "--no-index", "--no-ext-diff", "--no-textconv", "--text", "--unified=0", "--", folder.appendingPathComponent("before.txt").path, folder.appendingPathComponent("after.txt").path])
         guard result.status == 0 || result.status == 1 else { throw ControlError("Couldn't identify changed blocks.") }
         let regex = try NSRegularExpression(pattern: "(?m)^@@ -(\\d+)(?:,(\\d+))? \\+(\\d+)(?:,(\\d+))? @@")
@@ -416,6 +472,7 @@ struct ReviewSummary: Codable, Identifiable, Sendable {
     let id: String
     let title: String
     let repositoryName: String
+    let repository: String
     let comparison: String
     let createdAt: String
     let revision: Int
@@ -423,9 +480,18 @@ struct ReviewSummary: Codable, Identifiable, Sendable {
     let blockCount: Int
     let proposalCount: Int
     let explainedCount: Int
+    var threadID: String? = nil
+    var seriesID: String? = nil
+    var previousReviewID: String? = nil
+    var state: ReviewDisposition? = nil
+    var stateChangedAt: String? = nil
+    var committedRevisions: [String]? = nil
+    var disposition: ReviewDisposition { state ?? .active }
+    var groupID: String { seriesID ?? id }
     init(_ review: ReviewRecord) {
-        id = review.id; title = review.title; repositoryName = review.repositoryName; comparison = review.comparison
+        id = review.id; title = review.title; repositoryName = review.repositoryName; repository = review.repository; comparison = review.comparison
         createdAt = review.createdAt; revision = review.revision; fileCount = review.files.count
         blockCount = review.files.reduce(0) { $0 + $1.blocks.count }; proposalCount = review.proposals.count; explainedCount = review.explanations.count
+        threadID = review.threadID; seriesID = review.seriesID; previousReviewID = review.previousReviewID
     }
 }

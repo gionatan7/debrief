@@ -3,9 +3,20 @@ import SwiftUI
 struct DebriefSettings: View {
     @Bindable var store: WorkspaceStore
     var body: some View {
-        TabView {
-            ReviewStorageSettings(store: store).tabItem { Label("Storage", systemImage: "externaldrive") }
-            CommandLineSettings().tabItem { Label("Agent control", systemImage: "terminal") }
+        TabView(selection: $store.settingsTab) {
+            Form {
+                Picker("Theme", selection: $store.theme) {
+                    ForEach(ReviewTheme.allCases) { theme in Text(theme.title).tag(theme) }
+                }
+                Section("Line counts") {
+                    Toggle("Exclude test files from totals", isOn: Binding(get: { store.excludesTestsFromTotals }, set: { store.excludeTestFilesFromLineCounts = $0 }))
+                        .disabled(store.buildMode)
+                        .help(store.buildMode ? "Build mode always excludes tests from totals. Your usual preference is restored when Build mode is off." : "Exclude conventional test paths from Changes and proposed commit totals. Individual file counts stay visible.")
+                }
+            }.formStyle(.grouped).tabItem { Label("Appearance", systemImage: "paintpalette") }.tag("appearance")
+            ReviewLibrarySettings(store: store).tabItem { Label("Reviews", systemImage: "text.bubble") }.tag("reviews")
+            ReviewStorageSettings(store: store).tabItem { Label("Storage", systemImage: "externaldrive") }.tag("storage")
+            CommandLineSettings().tabItem { Label("Agent control", systemImage: "terminal") }.tag("agent")
         }.frame(width: 590, height: 570)
     }
 }
@@ -171,10 +182,12 @@ struct ReviewStorageMenu: View {
     @State private var confirming = false
     var body: some View {
         Menu {
+            ReviewLifecycleActions(store: store, reviewID: reviewID)
+            Divider()
             Button("Purge images…", role: .destructive) { preview(.images) }
             Button("Purge review…", role: .destructive) { preview(.text) }
         } label: { Image(systemName: "ellipsis.circle") }
-        .menuStyle(.borderlessButton).fixedSize().accessibilityLabel("Review storage actions")
+        .menuStyle(.borderlessButton).fixedSize().accessibilityLabel("Review actions")
         .disabled(store.storageBusy)
         .alert("Purge review data?", isPresented: $confirming) {
             Button("Purge", role: .destructive) {

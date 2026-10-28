@@ -5,6 +5,35 @@ import DebriefControl
 enum GitService {
     static let maximumFileSize = 2 * 1024 * 1024
 
+    static func lastCommitDate(in repository: Repository) async throws -> Date? {
+        let output = try await command(repository.directory, ["log", "-1", "--format=%ct", "--"])
+        guard output.status == 0, let seconds = Double(output.text.trimmingCharacters(in: .whitespacesAndNewlines)), seconds.isFinite else { return nil }
+        return Date(timeIntervalSince1970: seconds)
+    }
+
+    /// Computes one scope in a single Git invocation, with bounded reads for untracked text.
+    static func lineStatistics(in repository: Repository, comparison: Comparison, baseline: String?, files: [ChangedFile]) async throws -> [String: LineChangeStats] {
+        var arguments = ["diff", "--numstat", "-z", "--no-ext-diff", "--no-textconv", "-M"]
+        switch comparison {
+        case .staged: arguments += ["--cached"]
+        case .unstaged: break
+        case .combined: if let head = repository.head { arguments += [head] } else { arguments += ["--cached"] }
+        case .baseline: guard let baseline else { return [:] }; arguments += [baseline]
+        }
+        var result = GitParsing.lineStatistics(try await checked(repository.directory, arguments + ["--"]))
+        if comparison != .staged {
+            for file in files where file.hasUntrackedContent {
+                try Task.checkCancellation()
+                guard !ImageContent.supports(file.path), let data = try? workingFile(file.path, repository: repository),
+                      !data.contains(0), String(data: data, encoding: .utf8) != nil else { continue }
+                let lines = data.reduce(0) { $0 + ($1 == 10 ? 1 : 0) } + (!data.isEmpty && data.last != 10 ? 1 : 0)
+                let removed = comparison == .unstaged ? 0 : result[file.path]?.deletions ?? 0
+                result[file.path] = LineChangeStats(additions: lines, deletions: removed)
+            }
+        }
+        return result
+    }
+
     /// Runs Git with literal paths and optional index writes disabled.
     static func command(_ directory: String, _ arguments: [String]) async throws -> CommandOutput {
         try await CommandRunner.run("/usr/bin/git", ["--no-optional-locks", "--literal-pathspecs", "-C", directory] + arguments)
@@ -56,6 +85,8 @@ enum GitService {
     /// Loads Git blobs and working files using Git's symlink and rename semantics.
     static func document(_ file: ChangedFile, in repository: Repository, comparison: Comparison, baseline: String?, recordDigests: Bool = false) async throws -> DiffDocument {
         var document = DiffDocument(path: file.path)
+        let imageFile = ImageContent.supports(file.path)
+        let maximumSize = imageFile ? ImageContent.maximumBytes : maximumFileSize
         if file.isSubmodule {
             document.notice = "Submodule changed. Open its repository to review the files."
             return document
@@ -78,18 +109,26 @@ enum GitService {
             if (file.isUntracked && comparison != .baseline) || (originalRevision == nil && comparison != .unstaged) {
                 original = Data()
             } else {
-                original = try await blob(originalPath, revision: originalRevision, repository: repository, conflicted: file.isConflicted)
+                original = try await blob(originalPath, revision: originalRevision, repository: repository, conflicted: file.isConflicted, maximumSize: maximumSize)
             }
             let modified: Data
             if comparison == .staged {
                 document.modifiedLabel = "Index"
-                modified = try await blob(file.path, revision: nil, repository: repository, conflicted: file.isConflicted)
+                modified = try await blob(file.path, revision: nil, repository: repository, conflicted: file.isConflicted, maximumSize: maximumSize)
             } else {
-                modified = try workingFile(file.path, repository: repository)
+                modified = try workingFile(file.path, repository: repository, maximumSize: maximumSize)
             }
             if recordDigests {
                 document.originalDigest = ControlPaths.digest(original)
                 document.modifiedDigest = ControlPaths.digest(modified)
+            }
+            if imageFile {
+                let before = ImageContent(data: original), after = ImageContent(data: modified)
+                if before != nil || after != nil {
+                    document.images = ImageComparison(original: before, modified: after)
+                    document.notice = "Image file. Text patch replay is unavailable."
+                    return document
+                }
             }
             guard !original.contains(0), !modified.contains(0),
                   let before = String(data: original, encoding: .utf8), let after = String(data: modified, encoding: .utf8) else {
@@ -104,14 +143,14 @@ enum GitService {
         return document
     }
 
-    private static func blob(_ path: String, revision: String?, repository: Repository, conflicted: Bool) async throws -> Data {
+    private static func blob(_ path: String, revision: String?, repository: Repository, conflicted: Bool, maximumSize: Int) async throws -> Data {
         let object = revision.map { $0 + ":" + path } ?? ((conflicted ? ":2:" : ":") + path)
         // NUL framing preserves newline-containing paths; one process returns metadata and bytes.
         let output = try await CommandRunner.run("/usr/bin/git", ["--no-optional-locks", "--literal-pathspecs", "-C", repository.directory,
                                                                  "cat-file", "--batch", "-Z"],
-                                                 input: Data((object + "\0").utf8), maximumOutputSize: maximumFileSize + 256)
+                                                 input: Data((object + "\0").utf8), maximumOutputSize: maximumSize + 256)
         if output.truncated {
-            throw RepositoryError(message: "Preview limited to files under 2 MB. Reveal this file in Finder to inspect it.")
+            throw RepositoryError(message: "Preview limited to files under \(maximumSize / 1024 / 1024) MB. Reveal this file in Finder to inspect it.")
         }
         guard output.status == 0, let end = output.data.firstIndex(of: 0) else {
             throw RepositoryError(message: String(decoding: output.error, as: UTF8.self))
@@ -122,15 +161,15 @@ enum GitService {
         guard fields.count == 3, fields[1] == "blob", let size = Int(fields[2]) else {
             throw RepositoryError(message: "Git returned an invalid file preview.")
         }
-        guard size <= maximumFileSize else {
-            throw RepositoryError(message: "Preview limited to files under 2 MB. Reveal this file in Finder to inspect it.")
+        guard size <= maximumSize else {
+            throw RepositoryError(message: "Preview limited to files under \(maximumSize / 1024 / 1024) MB. Reveal this file in Finder to inspect it.")
         }
         let start = output.data.index(after: end)
         guard output.data.count - start >= size else { throw RepositoryError(message: "Git returned an incomplete file preview.") }
         return Data(output.data[start..<(start + size)])
     }
 
-    private static func workingFile(_ path: String, repository: Repository) throws -> Data {
+    private static func workingFile(_ path: String, repository: Repository, maximumSize: Int = maximumFileSize) throws -> Data {
         let url = URL(fileURLWithPath: repository.directory).appendingPathComponent(path)
         let manager = FileManager.default
         let attributes: [FileAttributeKey: Any]
@@ -140,14 +179,14 @@ enum GitService {
             return Data(try manager.destinationOfSymbolicLink(atPath: url.path).utf8)
         }
         if attributes[.type] as? FileAttributeType == .typeDirectory { return Data() }
-        if ((attributes[.size] as? NSNumber)?.intValue ?? 0) > maximumFileSize {
-            throw RepositoryError(message: "Preview limited to files under 2 MB. Reveal this file in Finder to inspect it.")
+        if ((attributes[.size] as? NSNumber)?.intValue ?? 0) > maximumSize {
+            throw RepositoryError(message: "Preview limited to files under \(maximumSize / 1024 / 1024) MB. Reveal this file in Finder to inspect it.")
         }
         let handle = try FileHandle(forReadingFrom: url)
         defer { try? handle.close() }
-        let data = try handle.read(upToCount: maximumFileSize + 1) ?? Data()
-        guard data.count <= maximumFileSize else {
-            throw RepositoryError(message: "Preview limited to files under 2 MB. Reveal this file in Finder to inspect it.")
+        let data = try handle.read(upToCount: maximumSize + 1) ?? Data()
+        guard data.count <= maximumSize else {
+            throw RepositoryError(message: "Preview limited to files under \(maximumSize / 1024 / 1024) MB. Reveal this file in Finder to inspect it.")
         }
         return data
     }

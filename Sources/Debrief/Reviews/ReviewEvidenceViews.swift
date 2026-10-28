@@ -6,33 +6,59 @@ struct ReviewScreenshots: View {
     @Environment(\.reviewPalette) private var palette
 
     var body: some View {
-        if let review = store.activeReview {
-            let images = review.evidence.filter { store.selectedProposalID == nil || $0.proposalID == store.selectedProposalID }
-            let selected = images.first { $0.id == store.selectedReviewEvidenceID } ?? images.first
-            if images.isEmpty {
-                ContentUnavailableView("No screenshots", systemImage: "photo", description: Text("Screenshots attached to this review appear here."))
-            } else {
-                HSplitView {
-                    ScrollView {
-                        LazyVStack(spacing: 12) {
+        let images = store.visibleReviewEvidence
+        let index = images.firstIndex { $0.id == store.selectedReviewEvidenceID } ?? 0
+        VStack(spacing: 0) {
+            HStack(spacing: 12) {
+                Text("Screenshots").font(.headline)
+                if !images.isEmpty { Text("\(index + 1) / \(images.count)").monospacedDigit().foregroundStyle(.secondary) }
+                Spacer()
+                Button { move(-1) } label: { Image(systemName: "chevron.left") }
+                    .disabled(images.isEmpty || index == 0).keyboardShortcut(.leftArrow, modifiers: [])
+                    .accessibilityLabel("Previous screenshot")
+                Button { move(1) } label: { Image(systemName: "chevron.right") }
+                    .disabled(images.isEmpty || index + 1 >= images.count).keyboardShortcut(.rightArrow, modifiers: [])
+                    .accessibilityLabel("Next screenshot")
+                Button("Back to Diff") { store.reviewTab = "diff" }.keyboardShortcut(.cancelAction)
+            }.padding(16)
+            Divider()
+            if let review = store.activeReview, !images.isEmpty {
+                EvidenceZoomViewer(library: store.reviewLibrary, reviewID: review.id, evidence: images[index],
+                                   state: store.reviewValidation?.evidenceStatus[images[index].id])
+                    .id(images[index].id + (images[index].purgedAt ?? ""))
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                Divider()
+                ScrollViewReader { proxy in
+                    ScrollView(.horizontal) {
+                        LazyHStack(alignment: .top, spacing: 12) {
                             ForEach(images) { item in
                                 EvidenceThumbnail(library: store.reviewLibrary, reviewID: review.id, evidence: item,
                                                   state: store.reviewValidation?.evidenceStatus[item.id]) { store.selectedReviewEvidenceID = item.id }
                                     .padding(8)
-                                    .background(item.id == selected?.id ? Color(reviewHex: palette.accent).opacity(0.15) : .clear)
+                                    .background(item.id == images[index].id ? Color(reviewHex: palette.accent).opacity(0.15) : .clear, in: RoundedRectangle(cornerRadius: 6))
+                                    .id(item.id)
                             }
                         }.padding(8)
-                    }.scrollIndicators(.visible).frame(minWidth: 200, idealWidth: 220, maxWidth: 300)
-                    if let selected {
-                        EvidenceZoomViewer(library: store.reviewLibrary, reviewID: review.id, evidence: selected,
-                                           state: store.reviewValidation?.evidenceStatus[selected.id])
-                            .id(selected.id + (selected.purgedAt ?? ""))
-                            .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    }
-                }
+                    }.scrollIndicators(.visible)
+                        .onChange(of: store.selectedReviewEvidenceID, initial: true) { proxy.scrollTo(images[index].id, anchor: .center) }
+                }.frame(height: 162)
+            } else {
+                ContentUnavailableView("No screenshots", systemImage: "photo", description: Text("Screenshots attached to this review appear here."))
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
+        .foregroundStyle(Color(reviewHex: palette.foreground))
+        .background(Color(reviewHex: palette.background))
+        .tint(Color(reviewHex: palette.accent))
     }
+
+    private func move(_ direction: Int) {
+        let images = store.visibleReviewEvidence
+        let index = images.firstIndex { $0.id == store.selectedReviewEvidenceID } ?? 0
+        let next = index + direction
+        if images.indices.contains(next) { store.selectedReviewEvidenceID = images[next].id }
+    }
+
 }
 
 struct EvidenceThumbnail: View {
@@ -82,48 +108,19 @@ struct EvidenceZoomViewer: View {
     let reviewID: String
     let evidence: ReviewEvidence
     let state: String?
-    @Environment(\.displayScale) private var displayScale
-    @State private var image: NSImage?
+    @State private var data: Data?
     @State private var loadError: String?
-    @State private var zoom: CGFloat?
-    @State private var viewport = CGSize.zero
-    @GestureState private var gestureScale: CGFloat = 1
 
     var body: some View {
-        let size = image.map { CGSize(width: $0.size.width / displayScale, height: $0.size.height / displayScale) } ?? CGSize(width: 1, height: 1)
-        let fit = viewport.width > 0 && viewport.height > 0 ? min(viewport.width / size.width, viewport.height / size.height) : 1
-        let scale = min(16, max(0.01, (zoom ?? fit) * gestureScale))
         VStack(spacing: 0) {
-            HStack(spacing: 12) {
-                Button { zoom = max(0.01, (zoom ?? fit) / 1.25) } label: { Image(systemName: "minus.magnifyingglass") }
-                    .help("Zoom out").accessibilityLabel("Zoom out")
-                Text("\(Int(scale * 100))%").monospacedDigit().frame(width: 55)
-                Button { zoom = min(16, (zoom ?? fit) * 1.25) } label: { Image(systemName: "plus.magnifyingglass") }
-                    .help("Zoom in").accessibilityLabel("Zoom in")
-                Button("Fit") { zoom = nil }.help("Fit screenshot to the viewer")
-                Button("100%") { zoom = 1 }.help("Show actual pixels")
-                Spacer()
-                Text("\(evidence.scope == "combined" ? "Combined workspace" : "Proposal") · \(evidence.phase)").foregroundStyle(.secondary)
-            }.font(.system(size: 12)).padding(12).disabled(image == nil)
-            Divider()
-            GeometryReader { geometry in
-                Group {
-                    if let image {
-                        ScrollView([.horizontal, .vertical]) {
-                            Image(nsImage: image).resizable().interpolation(.high)
-                                .frame(width: size.width * scale, height: size.height * scale)
-                                .frame(minWidth: geometry.size.width, minHeight: geometry.size.height)
-                        }.scrollIndicators(.visible)
-                            .gesture(MagnifyGesture().updating($gestureScale) { value, current, _ in current = value.magnification }
-                                .onEnded { value in zoom = min(16, max(0.01, (zoom ?? fit) * value.magnification)) })
-                            .onTapGesture(count: 2) { zoom = zoom == nil ? 1 : nil }
-                    } else if evidence.purgedAt != nil {
-                        ContentUnavailableView("Image purged", systemImage: "photo", description: Text("Its caption is retained below."))
-                    } else if let loadError {
-                        ContentUnavailableView("Image unavailable", systemImage: "photo", description: Text(loadError))
-                    } else { ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity) }
-                }.onAppear { viewport = geometry.size }.onChange(of: geometry.size) { viewport = geometry.size }
-            }
+            if let data {
+                ZoomableImage(data: data, identity: evidence.digest,
+                              label: "\(evidence.scope == "combined" ? "Combined workspace" : "Proposal") · \(evidence.phase)")
+            } else if evidence.purgedAt != nil {
+                ContentUnavailableView("Image purged", systemImage: "photo", description: Text("Its caption is retained below."))
+            } else if let loadError {
+                ContentUnavailableView("Image unavailable", systemImage: "photo", description: Text(loadError))
+            } else { ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity) }
             Divider()
             ScrollView {
                 VStack(alignment: .leading, spacing: 6) {
@@ -133,16 +130,15 @@ struct EvidenceZoomViewer: View {
             }.frame(height: 90).font(.system(size: 12)).scrollIndicators(.visible)
         }
         .task(id: evidence.id + (evidence.purgedAt ?? "")) {
-            image = nil; loadError = nil; zoom = nil
+            data = nil; loadError = nil
             guard evidence.purgedAt == nil else { return }
             do {
                 let source = try await library.evidenceURL(reviewID, evidenceID: evidence.id)
-                let data = try await Task.detached(priority: .userInitiated) { try Data(contentsOf: source, options: .mappedIfSafe) }.value
+                let loaded = try await Task.detached(priority: .userInitiated) { try Data(contentsOf: source, options: .mappedIfSafe) }.value
                 guard !Task.isCancelled else { return }
-                image = NSImage(data: data)
-                if image == nil { loadError = "The imported image could not be decoded." }
+                data = loaded
             } catch { if !Task.isCancelled { loadError = error.localizedDescription } }
         }
-        .onDisappear { image = nil }
+        .onDisappear { data = nil }
     }
 }

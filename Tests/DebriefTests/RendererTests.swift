@@ -6,6 +6,106 @@ import XCTest
 @testable import Debrief
 
 @MainActor final class RendererTests: XCTestCase {
+    func testNewStagedFilesAppearWithTheirParentFoldersExpanded() async throws {
+        let data = FileManager.default.temporaryDirectory.appendingPathComponent("Debrief-staging-test-" + UUID().uuidString)
+        let store = WorkspaceStore(dataDirectory: data)
+        let repository = Repository(name: "Fixture", directory: "/fixture")
+        store.repositories = [repository]; store.selectedRepositoryID = repository.id
+        store.fileTree = true
+        store.files = [ChangedFile(path: "existing.ts", worktreeStatus: "M")]
+        store.selectedChangeID = FileChange.ID(path: "existing.ts", comparison: .unstaged)
+        let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 360, height: 600), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        let host = NSHostingView(rootView: ChangedFilesView(store: store))
+        window.contentView = host
+        defer { window.close(); try? FileManager.default.removeItem(at: data) }
+        func table(in view: NSView) -> NSTableView? {
+            (view as? NSTableView) ?? view.subviews.lazy.compactMap { table(in: $0) }.first
+        }
+        try await Task.sleep(for: .milliseconds(100))
+        host.layoutSubtreeIfNeeded()
+        XCTAssertEqual(table(in: host)?.numberOfRows, 2)
+        store.files.append(ChangedFile(path: "new/nested/staged.ts", indexStatus: "A"))
+        for _ in 0..<40 {
+            try await Task.sleep(for: .milliseconds(25))
+            host.layoutSubtreeIfNeeded()
+            if table(in: host)?.numberOfRows == 6 { break }
+        }
+        XCTAssertEqual(table(in: host)?.numberOfRows, 6, "Both parent folders and the newly staged file must be visible")
+        XCTAssertEqual(store.selectedFile?.path, "existing.ts", "Staging must not steal the current diff selection")
+    }
+
+    func testReviewLoadingKeepsTheRendererAndAppliesItsBackgroundBeforeRendering() async throws {
+        let data = FileManager.default.temporaryDirectory.appendingPathComponent("Debrief-surface-test-" + UUID().uuidString)
+        let store = WorkspaceStore(dataDirectory: data)
+        store.isLoadingReview = true
+        let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 1100, height: 700), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        let host = NSHostingView(rootView: ReviewDetail(store: store))
+        window.contentView = host
+        defer { window.close(); try? FileManager.default.removeItem(at: data) }
+        try await Task.sleep(for: .milliseconds(100))
+        host.layoutSubtreeIfNeeded()
+        let webView = try XCTUnwrap(findWebView(in: host), "Loading must keep the code renderer mounted")
+        for _ in 0..<100 {
+            if (try? await evaluate("return String(!!window.debrief)", in: webView)) == "true" { break }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        let initial = try await evaluate("return getComputedStyle(document.documentElement).backgroundColor + ':' + getComputedStyle(document.body).backgroundColor + ':' + document.querySelectorAll('.cm-editor').length", in: webView)
+        XCTAssertEqual(initial, "rgb(25, 53, 73):rgb(25, 53, 73):0", "The page must be themed before it receives its first diff")
+        let background = try XCTUnwrap(webView.underPageBackgroundColor.usingColorSpace(.sRGB))
+        XCTAssertEqual(background.redComponent, 25.0 / 255, accuracy: 0.001)
+        XCTAssertEqual(background.greenComponent, 53.0 / 255, accuracy: 0.001)
+        XCTAssertEqual(background.blueComponent, 73.0 / 255, accuracy: 0.001)
+        store.theme = .dark
+        try await Task.sleep(for: .milliseconds(100))
+        let changed = try await evaluate("return getComputedStyle(document.documentElement).backgroundColor + ':' + getComputedStyle(document.body).backgroundColor", in: webView)
+        XCTAssertEqual(changed, "rgb(30, 30, 30):rgb(30, 30, 30)", "Theme changes must also apply while no diff is available")
+        store.activeReview = ReviewRecord(version: 1, id: "surface", title: "Surface fixture", repository: "/fixture", repositoryName: "Fixture",
+            comparison: "combined", baseline: nil, head: nil, createdAt: "2026-01-01T00:00:00Z", fingerprint: "fixture", captureRequestDigest: "fixture",
+            files: [], revision: 1, proposals: [], explanations: [], evidence: [], mutations: [])
+        store.reviewDocument = DiffDocument(path: "first.ts", original: "before\n", modified: "after\n")
+        store.isLoadingReview = false
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertTrue(findWebView(in: host) === webView)
+        store.activeReview = nil; store.reviewDocument = nil; store.isLoadingReview = true
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertTrue(findWebView(in: host) === webView, "Switching repositories must retain the same renderer during loading")
+        store.isLoadingReview = false
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertTrue(findWebView(in: host) === webView, "A repository without reviews must not tear down the renderer")
+    }
+
+    func testChangedFileTreeRemovesTheSelectedRowWhenSwitchingToAnEmptyRepository() async throws {
+        let data = FileManager.default.temporaryDirectory.appendingPathComponent("Debrief-row-test-" + UUID().uuidString)
+        let store = WorkspaceStore(dataDirectory: data)
+        let changed = Repository(name: "Changed", directory: "/changed"), empty = Repository(name: "Empty", directory: "/empty")
+        store.repositories = [changed, empty]
+        store.selectedRepositoryID = changed.id
+        store.fileTree = true
+        store.files = [ChangedFile(path: "dictionary/_common.xml", worktreeStatus: "M")]
+        store.selectedChangeID = FileChange.ID(path: "dictionary/_common.xml", comparison: .unstaged)
+        let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 360, height: 600), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        let host = NSHostingView(rootView: ChangedFilesView(store: store))
+        window.contentView = host
+        defer { window.close() }
+        func descendants(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(descendants) }
+        for _ in 0..<40 {
+            try await Task.sleep(for: .milliseconds(25))
+            host.layoutSubtreeIfNeeded()
+            if descendants(host).compactMap({ $0 as? NSTableView }).first?.numberOfRows == 3 { break }
+        }
+        XCTAssertEqual(descendants(host).compactMap { $0 as? NSTableView }.first?.numberOfRows, 3)
+        store.selectedRepositoryID = empty.id
+        try await Task.sleep(for: .milliseconds(150))
+        host.layoutSubtreeIfNeeded()
+        XCTAssertTrue(store.files.isEmpty && store.selectedChangeID == nil)
+        XCTAssertEqual(descendants(host).compactMap { $0 as? NSTableView }.first?.numberOfRows, 0)
+        let retainedRows = descendants(host).compactMap { $0 as? NSTableRowView }.filter { !$0.isHidden && !$0.visibleRect.isEmpty }
+        XCTAssertTrue(retainedRows.isEmpty, "An empty repository must not retain a painted row from the previous tree")
+    }
+
     func testNativePaneRetainsItsWebViewWhenSelectionChanges() async throws {
         let store = WorkspaceStore()
         let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 1100, height: 700), styleMask: [.titled], backing: .buffered, defer: false)
@@ -22,8 +122,14 @@ import XCTest
             XCTAssertGreaterThan(webView.bounds.width, 600)
             XCTAssertGreaterThan(webView.bounds.height, 500)
             if index > 0 {
-                let count = try await evaluate("return String(document.querySelectorAll('.cm-editor').length)", in: webView)
-                XCTAssertEqual(count, store.unified ? "1" : "2")
+                let expected = store.unified ? "1" : "2"
+                var count = ""
+                for _ in 0..<100 {
+                    count = try await evaluate("return String(document.querySelectorAll('.cm-editor').length)", in: webView)
+                    if count == expected { break }
+                    try await Task.sleep(for: .milliseconds(25))
+                }
+                XCTAssertEqual(count, expected)
             }
         }
         let original = (0..<200).map { "const value\($0) = \($0);\n" }.joined()
@@ -87,6 +193,61 @@ import XCTest
             XCTAssertEqual(probe.hoverID, "captured-block", "Hover must open the same explanation as a click")
             _ = try await evaluate("document.querySelector('.cm-blockNote').dispatchEvent(new Event('pointerleave')); return ''", in: view)
         }
+    }
+
+    func testGalleryAndProgressiveAnnotationsRetainTheDiffAndBothScrollPositions() async throws {
+        let fixture = try await Fixture()
+        let original = (0..<500).map { "const value\($0) = \($0); // " + String(repeating: "context ", count: 60) + "\n" }.joined()
+        try fixture.write("file.ts", original); try await fixture.commit()
+        try fixture.write("file.ts", original.replacingOccurrences(of: "value300 = 300", with: "value300 = 600"))
+        let store = WorkspaceStore(dataDirectory: fixture.root.appendingPathComponent("Data"))
+        try await store.openPath(fixture.workspace.path)
+        let review = try await store.reviewLibrary.capture(repository: fixture.repository(), comparison: .combined, baseline: nil, title: "Scroll fixture", paths: nil, mutationID: UUID().uuidString)
+        try await store.showReview(review.id)
+        store.collapseUnchanged = false
+        let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 1100, height: 700), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        let host = NSHostingView(rootView: ReviewDetail(store: store))
+        window.contentView = host
+        defer { store.reviewTab = "diff"; window.close() }
+        try await Task.sleep(for: .milliseconds(250))
+        host.layoutSubtreeIfNeeded()
+        let webView = try XCTUnwrap(findWebView(in: host))
+        for _ in 0..<100 {
+            if (try? await evaluate("return String(document.querySelectorAll('.cm-scroller').length)", in: webView)) == "2" { break }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        _ = try await evaluate("const [left, right] = document.querySelectorAll('.cm-scroller'); left.scrollTop = 180; left.scrollLeft = 140; left.dispatchEvent(new Event('scroll')); right.dispatchEvent(new WheelEvent('wheel', {altKey: true})); right.scrollLeft = 320; right.dispatchEvent(new Event('scroll')); return ''", in: webView)
+        try await Task.sleep(for: .milliseconds(100))
+        let snapshot = try await evaluate("return JSON.stringify([...document.querySelectorAll('.cm-scroller')].map(s => [s.scrollTop, s.scrollLeft]))", in: webView)
+        XCTAssertNotEqual(snapshot, "[[0,0],[0,0]]")
+        store.reviewTab = "screenshots"
+        try await Task.sleep(for: .milliseconds(200))
+        host.layoutSubtreeIfNeeded()
+        XCTAssertTrue(findWebView(in: host) === webView, "Opening the gallery must leave the diff mounted underneath")
+        store.reviewTab = "diff"
+        try await Task.sleep(for: .milliseconds(200))
+        host.layoutSubtreeIfNeeded()
+        XCTAssertTrue(findWebView(in: host) === webView)
+        let restored = try await evaluate("return JSON.stringify([...document.querySelectorAll('.cm-scroller')].map(s => [s.scrollTop, s.scrollLeft]))", in: webView)
+        XCTAssertEqual(restored, snapshot, "Closing screenshots must preserve each pane's exact X/Y offset")
+        let blocks = review.files.flatMap(\.blocks)
+        var published = try await store.reviewLibrary.submit(ReviewSubmission(version: 1, reviewID: review.id, expectedRevision: review.revision, mutationID: UUID().uuidString,
+            proposals: [ProposedCommit(id: "known-plan", message: "fix: update the displayed value", purpose: "Publish the known plan before notes.", blockIDs: blocks.map(\.id), dependsOn: [])], explanations: [], merge: true))
+        await store.reviewChanged(published)
+        try await Task.sleep(for: .milliseconds(200))
+        host.layoutSubtreeIfNeeded()
+        XCTAssertTrue(findWebView(in: host) === webView)
+        let afterProposals = try await evaluate("return JSON.stringify([...document.querySelectorAll('.cm-scroller')].map(s => [s.scrollTop, s.scrollLeft]))", in: webView)
+        XCTAssertEqual(afterProposals, snapshot, "Publishing proposals must not reset the full captured diff")
+        published = try await store.reviewLibrary.submit(ReviewSubmission(version: 1, reviewID: review.id, expectedRevision: published.revision, mutationID: UUID().uuidString,
+            proposals: [], explanations: blocks.map { BlockExplanation(blockID: $0.id, kind: "bug", what: "Update the value.", why: "Correct its initial state.") }, merge: true))
+        await store.reviewChanged(published)
+        try await Task.sleep(for: .milliseconds(200))
+        host.layoutSubtreeIfNeeded()
+        XCTAssertTrue(findWebView(in: host) === webView)
+        let afterNotes = try await evaluate("return JSON.stringify([...document.querySelectorAll('.cm-scroller')].map(s => [s.scrollTop, s.scrollLeft]))", in: webView)
+        XCTAssertEqual(afterNotes, snapshot, "Arriving notes must preserve each pane's exact X/Y offset")
     }
 
     func testViewportCommentsFollowScrollingAndProgrammaticNavigation() async throws {
@@ -176,12 +337,25 @@ import XCTest
                     if !unified {
                         let synchronized = try await evaluate("const [left, right] = document.querySelectorAll('.cm-scroller'); left.scrollTop = 240; left.dispatchEvent(new Event('scroll')); return String(left.clientHeight < 700 && left.scrollTop > 0 && left.scrollTop === right.scrollTop)", in: view)
                         XCTAssertEqual(synchronized, "true", "Split panes must stay bounded and scroll vertically together")
+                        let horizontal = try await evaluate("const [left, right] = document.querySelectorAll('.cm-scroller'); left.scrollLeft = 120; left.dispatchEvent(new Event('scroll')); return String(left.scrollLeft === 120 && right.scrollLeft === 120)", in: view)
+                        XCTAssertEqual(horizontal, "true", "Horizontal scrolling should compare the same columns by default")
+                        let independent = try await evaluate("const [left, right] = document.querySelectorAll('.cm-scroller'); left.dispatchEvent(new WheelEvent('wheel', {altKey: true})); left.scrollLeft = 280; left.scrollTop = 320; left.dispatchEvent(new Event('scroll')); const result = String(left.scrollLeft === 280 && right.scrollLeft === 120 && left.scrollTop === right.scrollTop); left.dispatchEvent(new WheelEvent('wheel', {altKey: false})); return result", in: view)
+                        XCTAssertEqual(independent, "true", "Option-scroll should move one pane horizontally while preserving vertical sync")
                     }
                 }
             }
             let expanded = try await evaluate("const before = document.querySelectorAll('.cm-collapsedLines').length; document.querySelector('.cm-collapsedLines').click(); return String(document.querySelectorAll('.cm-collapsedLines').length < before)", in: view)
             XCTAssertEqual(expanded, "true", "Individual unchanged regions must still expand on click")
         }
+        let asymmetric: [String: Any] = ["path": "widths.ts", "original": "const value = 1; // " + String(repeating: "left ", count: 100),
+                                          "modified": "const value = 2; // " + String(repeating: "right ", count: 300), "unified": false, "wrap": false, "collapseUnchanged": false, "dark": true, "theme": "dark"]
+        _ = try await evaluate("window.debrief.render(payload); return ''", arguments: ["payload": asymmetric], in: view)
+        try await Task.sleep(for: .milliseconds(100))
+        let clamped = try await evaluate("const [left, right] = document.querySelectorAll('.cm-scroller'); window.expectedHorizontal = right.scrollWidth - right.clientWidth; right.scrollLeft = window.expectedHorizontal; right.dispatchEvent(new Event('scroll')); return String(left.scrollLeft < right.scrollLeft)", in: view)
+        XCTAssertEqual(clamped, "true")
+        try await Task.sleep(for: .milliseconds(100))
+        let stable = try await evaluate("return String(document.querySelectorAll('.cm-scroller')[1].scrollLeft === window.expectedHorizontal)", in: view)
+        XCTAssertEqual(stable, "true", "The shorter pane must not snap the longer pane back to its own horizontal limit")
         view.stopLoading()
     }
 
@@ -204,6 +378,8 @@ import XCTest
                 payload["theme"] = theme
                 let actual = try await evaluate("window.debrief.render(payload); return getComputedStyle(document.querySelector('.cm-editor')).backgroundColor + ':' + String(window.testEditor === document.querySelector('.cm-editor'))", arguments: ["payload": payload], in: view)
                 XCTAssertEqual(actual, background + ":true")
+                let pageBackground = try await evaluate("return getComputedStyle(document.documentElement).backgroundColor + ':' + getComputedStyle(document.body).backgroundColor", in: view)
+                XCTAssertEqual(pageBackground, background + ":" + background)
             }
             try await Task.sleep(for: .milliseconds(100))
             let keyword = try await evaluate("return [...document.querySelectorAll('.cm-content span')].filter(e => e.textContent === 'const').map(e => getComputedStyle(e).color).join(',')", in: view)

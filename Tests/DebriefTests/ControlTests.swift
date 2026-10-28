@@ -11,6 +11,8 @@ struct ControlTests {
         #expect(throws: (any Error).self) { try CLIArguments.parse(["status", "--unknown", "x"]) }
         #expect(throws: (any Error).self) { try CLIArguments.parse(["reviews", "files", "review", "--offset", "-1"]) }
         #expect(throws: (any Error).self) { try CLIArguments.parse(["view", "set", "--wrap", "true", "--wrap", "false"]) }
+        #expect(try CLIArguments.parse(["view", "set", "--exclude-tests", "false"]).arguments["exclude-tests"] == "false")
+        #expect(throws: (any Error).self) { try CLIArguments.parse(["view", "set", "--exclude-tests", "yes"]) }
     }
 
     @Test func privateSocketRoundTripAndExclusiveOwnership() throws {

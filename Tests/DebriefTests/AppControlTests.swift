@@ -25,6 +25,89 @@ import DebriefControl
         #expect(reviews.isEmpty)
     }
 
+    @Test func progressiveCaptureOpensBeforeAnnotationAndPreservesReaderWhileNotesArrive() async throws {
+        let fixture = try await Fixture()
+        let original = (1...80).map { "line \($0)\n" }.joined()
+        try fixture.write("file.ts", original); try await fixture.commit()
+        try fixture.write("file.ts", original.replacingOccurrences(of: "line 3\n", with: "first edit\n").replacingOccurrences(of: "line 77\n", with: "last edit\n"))
+        let sourceStatus = try await fixture.git(["status", "--porcelain=v1"])
+        let store = WorkspaceStore(dataDirectory: fixture.root.appendingPathComponent("Data"))
+        let repository = try await fixture.repository()
+        store.repositories = [repository]; store.selectedRepositoryID = repository.id
+        let control = AppControl(store: store, startServer: false)
+        let paths = fixture.root.appendingPathComponent("paths.json")
+        try JSONEncoder().encode(["file.ts"]).write(to: paths)
+        let opened = await control.respond(ControlRequest("reviews.capture", ["repository": repository.id, "title": "Progressive review", "thread": "chat-a", "paths-file": paths.path, "mutation-id": UUID().uuidString, "show": "true"]))
+        #expect(opened.ok && store.reviewMode && store.reviewDocument?.modified.contains("last edit") == true)
+        let record = try #require(store.activeReview)
+        #expect(record.proposals.isEmpty && record.explanations.isEmpty && record.evidence.isEmpty)
+        #expect(store.reviewValidation == nil && store.reviewError == nil)
+        #expect(await store.reviewLibrary.replayValidationCache?.key == nil, "Opening must not wait for replay validation")
+        let blocks = record.files.flatMap(\.blocks)
+        #expect(blocks.count == 2)
+        store.selectReviewBlock(blocks[1].id)
+        let document = store.reviewDocument, focusRequest = store.reviewFocusRequest
+        let summary = await control.respond(ControlRequest("reviews.blocks", ["review": record.id, "summary": "true"]))
+        if case let .array(items) = summary.result?["items"] {
+            #expect(items.count == 2 && items[0]["id"] == .string(blocks[0].id))
+            #expect(items[0]["before"] == nil && items[0]["after"] == nil && items[0]["explanation"] == nil && items[0]["snippetTruncated"] == nil)
+        } else { Issue.record("Expected compact block catalog") }
+        let full = await control.respond(ControlRequest("reviews.blocks", ["review": record.id]))
+        if case let .array(items) = full.result?["items"] { #expect(items[0]["after"] == .string(blocks[0].after)) }
+        else { Issue.record("Expected snippets by default") }
+        let input = fixture.root.appendingPathComponent("submission.json")
+        let proposal = ProposedCommit(id: "known-stage-plan", message: "fix: preserve the existing stage message\n\nKeep its supplied rationale.", purpose: "Reuse the known plan.", blockIDs: blocks.map(\.id), dependsOn: [])
+        try JSONEncoder().encode(ReviewSubmission(version: 1, reviewID: record.id, expectedRevision: record.revision, mutationID: UUID().uuidString,
+            proposals: [proposal], explanations: [], merge: true)).write(to: input)
+        let proposed = await control.respond(ControlRequest("reviews.submit", ["file": input.path]))
+        #expect(proposed.ok && store.activeReview?.proposals == [proposal])
+        #expect(store.reviewDocument == document && store.selectedReviewBlockID == blocks[1].id && store.reviewFocusRequest == focusRequest)
+        try await store.showReview(record.id, proposalID: proposal.id, validate: false)
+        store.selectReviewBlock(blocks[1].id)
+        let proposalDocument = store.reviewDocument, proposalFocus = store.reviewFocusRequest
+        for (index, block) in blocks.enumerated() {
+            let current = try #require(store.activeReview)
+            try JSONEncoder().encode(ReviewSubmission(version: 1, reviewID: record.id, expectedRevision: current.revision, mutationID: UUID().uuidString,
+                proposals: [], explanations: [BlockExplanation(blockID: block.id, kind: "bug", what: "Apply edit \(index + 1).", why: "Correct the corresponding behavior.")], merge: true)).write(to: input)
+            let batch = await control.respond(ControlRequest("reviews.submit", ["file": input.path]))
+            #expect(batch.ok && store.activeReview?.explanations.count == index + 1)
+            #expect(store.reviewDocument == proposalDocument && store.selectedReviewBlockID == blocks[1].id && store.reviewFocusRequest == proposalFocus)
+            #expect(store.selectedProposalID == proposal.id && store.reviewValidation == nil)
+        }
+        let complete = await control.respond(ControlRequest("reviews.validate", ["review": record.id]))
+        #expect(complete.ok && complete.result?["complete"] == .bool(true))
+        #expect(complete.result?["proposalsMissingScreenshots"] == nil)
+        #expect(store.activeReview?.evidence.isEmpty == true)
+        #expect(try await fixture.git(["status", "--porcelain=v1"]) == sourceStatus)
+    }
+
+    @Test func hiddenUpdateWaitsForOwnedScopeBeforeOpening() async throws {
+        let fixture = try await Fixture()
+        let original = (1...50).map { "line \($0)\n" }.joined()
+        try fixture.write("file.ts", original); try await fixture.commit()
+        try fixture.write("file.ts", original.replacingOccurrences(of: "line 2\n", with: "owned edit\n"))
+        let store = WorkspaceStore(dataDirectory: fixture.root.appendingPathComponent("Data"))
+        let repository = try await fixture.repository()
+        store.repositories = [repository]; store.selectedRepositoryID = repository.id
+        let first = try await store.reviewLibrary.capture(repository: repository, comparison: .combined, baseline: nil, title: "Owned", paths: ["file.ts"], mutationID: UUID().uuidString, threadID: "chat-a")
+        await store.reloadReviews(); try await store.showReview(first.id, validate: false)
+        let displayed = store.reviewDocument
+        try fixture.write("file.ts", displayed!.modified.replacingOccurrences(of: "line 49\n", with: "foreign edit\n"))
+        let control = AppControl(store: store, startServer: false)
+        let updated = await control.respond(ControlRequest("reviews.update", ["review": first.id, "expected-revision": "1", "mutation-id": UUID().uuidString, "show": "false"]))
+        #expect(updated.ok && store.activeReview?.id == first.id && store.reviewDocument == displayed)
+        let nextID = try #require(updated.result?["id"]?.string)
+        let next = try await store.reviewLibrary.load(nextID)
+        #expect(next.files[0].blocks.count == 2)
+        let owned = try #require(next.files[0].blocks.first { $0.after.contains("owned edit") })
+        let selection = fixture.root.appendingPathComponent("blocks.json")
+        try JSONEncoder().encode([owned.id]).write(to: selection)
+        let scoped = await control.respond(ControlRequest("reviews.scope", ["review": nextID, "expected-revision": "1", "mutation-id": UUID().uuidString, "blocks-file": selection.path, "show": "true"]))
+        #expect(scoped.ok && store.activeReview?.id == scoped.result?["id"]?.string)
+        #expect(store.reviewDocument?.modified.contains("owned edit") == true && store.reviewDocument?.modified.contains("foreign edit") == false)
+        #expect(store.reviewValidation == nil && store.reviewError == nil)
+    }
+
     @Test func reopeningReviewRechecksSourceAndKeepsCapturedDiff() async throws {
         let fixture = try await Fixture()
         try fixture.write("file.ts", "before\n")

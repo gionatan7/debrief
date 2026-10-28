@@ -163,6 +163,10 @@ extension ReviewLibrary {
                 report.removedBytes += bytes
             } catch { report.errors.append("Pending cleanup: \(error.localizedDescription)") }
         }
+        if !report.removedReviewIDs.isEmpty {
+            do { try pruneReviewLifecycles() }
+            catch { report.errors.append("Review states: \(error.localizedDescription)") }
+        }
         return report
     }
 

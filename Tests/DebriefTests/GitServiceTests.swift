@@ -131,7 +131,7 @@ struct GitServiceTests {
         store.repositories = [repository]
         store.selectedRepositoryID = repository.id
         await store.loadFiles()
-        #expect(store.changeSections.map(\.title) == ["Staged Changes", "Changes"])
+        #expect(store.changeSections.map(\.title) == ["Staged", "Changes"])
         let staged = try #require(store.changeSections.first?.changes.first)
         let unstaged = try #require(store.changeSections.last?.changes.first)
         #expect(staged.file.path == unstaged.file.path)

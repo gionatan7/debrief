@@ -2,6 +2,28 @@
 import Foundation
 
 enum GitParsing {
+    /// --numstat -z uses an empty path followed by two NUL records for renames.
+    static func lineStatistics(_ data: Data) -> [String: LineChangeStats] {
+        let records = data.split(separator: 0, omittingEmptySubsequences: false)
+        var result: [String: LineChangeStats] = [:]
+        var index = 0
+        while index < records.count {
+            let fields = records[index].split(separator: 9, maxSplits: 2, omittingEmptySubsequences: false)
+            index += 1
+            guard fields.count == 3 else { continue }
+            var path = String(decoding: fields[2], as: UTF8.self)
+            if path.isEmpty {
+                guard index + 1 < records.count else { break }
+                path = String(decoding: records[index + 1], as: UTF8.self)
+                index += 2
+            }
+            let added = Int(String(decoding: fields[0], as: UTF8.self))
+            let removed = Int(String(decoding: fields[1], as: UTF8.self))
+            result[path] = LineChangeStats(additions: added ?? 0, deletions: removed ?? 0, isBinary: added == nil || removed == nil)
+        }
+        return result
+    }
+
     /// Parses porcelain v2 including the extra path record used by renames.
     static func status(_ data: Data, repository: Repository) -> Repository {
         let records = data.split(separator: 0).map { String(decoding: $0, as: UTF8.self) }

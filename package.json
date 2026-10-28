@@ -3,7 +3,8 @@
     "private": true,
     "type": "module",
     "scripts": {
-        "build": "bun build Web/diff.ts --target browser --minify --outfile Sources/Debrief/Resources/diff.js",
+        "build": "bun build Web/diff.ts --target browser --minify --outfile Sources/Debrief/Resources/diff.js && bun run build:counts",
+        "build:counts": "bun build Web/buildCounts.ts --target browser --format iife --define '__dirname=\"/Debrief/compiler\"' --define '__filename=\"/Debrief/compiler/typescript.js\"' --define 'process=undefined' --minify --external fs --external path --external os --external crypto --external perf_hooks --external inspector --external source-map-support --outfile Sources/Debrief/Resources/build-counts.js",
         "check": "tsc --noEmit"
     },
     "dependencies": {

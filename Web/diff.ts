@@ -50,6 +50,10 @@ const container = document.querySelector<HTMLElement>('#diff')!;
 
 const viewConfiguration = new Compartment();
 const languages = new Map<string, Extension>();
+let independentHorizontal = false;
+window.addEventListener('keydown', (event) => { independentHorizontal = event.altKey; });
+window.addEventListener('keyup', (event) => { independentHorizontal = event.altKey; });
+window.addEventListener('blur', () => { independentHorizontal = false; });
 const readOnlyExtensions: Extension[] = [
     EditorState.readOnly.of(true), EditorView.editable.of(false), lineNumbers(), drawSelection(),
     keymap.of([...searchKeymap, ...defaultKeymap]), highlightSelectionMatches(), changeOverview,
@@ -93,6 +97,8 @@ const render = (payload: DiffPayload): void => {
     const previous = renderedPayload;
     const palette = themePalette(payload.theme, payload.dark);
     document.documentElement.style.colorScheme = palette.dark ? 'dark' : 'light';
+    document.documentElement.style.backgroundColor = palette.background;
+    document.documentElement.style.color = palette.foreground;
     document.body.style.backgroundColor = palette.background;
     if (previous && editor && previous.unified === payload.unified && previous.path === payload.path &&
         previous.original === payload.original && previous.modified === payload.modified) {
@@ -128,12 +134,20 @@ const render = (payload: DiffPayload): void => {
             highlightChanges: true, gutter: true, collapseUnchanged, diffConfig
         });
         const { a, b } = merge;
-        a.scrollDOM.addEventListener('scroll', () => {
-            if (b.scrollDOM.scrollTop !== a.scrollDOM.scrollTop) b.scrollDOM.scrollTop = a.scrollDOM.scrollTop;
-        }, { passive: true });
-        b.scrollDOM.addEventListener('scroll', () => {
-            if (a.scrollDOM.scrollTop !== b.scrollDOM.scrollTop) a.scrollDOM.scrollTop = b.scrollDOM.scrollTop;
-        }, { passive: true });
+        const positions = new Map([a.scrollDOM, b.scrollDOM].map((scroller) => [scroller, { top: scroller.scrollTop, left: scroller.scrollLeft }]));
+        for (const [source, target] of [[a.scrollDOM, b.scrollDOM], [b.scrollDOM, a.scrollDOM]]) {
+            source.addEventListener('wheel', (event) => { independentHorizontal = event.altKey; }, { passive: true });
+            source.addEventListener('pointerdown', (event) => { independentHorizontal = event.altKey; }, { passive: true });
+            source.addEventListener('scroll', () => {
+                const previous = positions.get(source)!;
+                const top = source.scrollTop, left = source.scrollLeft;
+                positions.set(source, { top, left });
+                if (top !== previous.top) target.scrollTop = top;
+                if (left !== previous.left && !independentHorizontal) target.scrollLeft = left;
+                // Record the clamped destination before its queued scroll event, so a shorter pane cannot snap the source back.
+                positions.set(target, { top: target.scrollTop, left: target.scrollLeft });
+            }, { passive: true });
+        }
         editor = merge.b;
     }
     renderedPayload = payload;

@@ -15,7 +15,6 @@ SWIFT_OPTIONS=(--scratch-path "$ROOT/build/swift" --cache-path "$ROOT/build/cach
 "$BUN" run build
 if [[ "$MODE" == "test" || "$MODE" == "perf" ]]; then
     export DEBRIEF_DATA_DIR="$ROOT/build/TestData"
-    export DEBRIEF_IMPORT_TASKPORT=0
     mkdir -p "$DEBRIEF_DATA_DIR"
     chmod 700 "$DEBRIEF_DATA_DIR"
     trap 'rm -rf "$DEBRIEF_DATA_DIR"' EXIT
@@ -54,13 +53,15 @@ packages = list(modules.glob("*/package.json")) + list(modules.glob("@*/*/packag
 notices = []
 for manifest in sorted(packages):
     metadata = json.loads(manifest.read_text())
-    if metadata["name"] == "typescript":
-        continue
     for name in ("LICENSE", "LICENSE.md", "LICENSE.txt", "LICENSE-MIT"):
         license_file = manifest.parent / name
         if license_file.is_file():
             notices.append(metadata["name"] + " " + metadata["version"] + "\n\n" + license_file.read_text())
             break
+    if metadata["name"] == "typescript":
+        third_party = manifest.parent / "ThirdPartyNoticeText.txt"
+        if third_party.is_file():
+            notices.append("TypeScript third-party notices\n\n" + third_party.read_text())
 pathlib.Path(sys.argv[2]).write_text("\n\n".join(notices))
 PY
 "$BUN" scripts/check-public.ts --bundle "$APP"

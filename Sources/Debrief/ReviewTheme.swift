@@ -24,6 +24,7 @@ enum ReviewTheme: String, CaseIterable, Identifiable, Sendable {
 }
 
 struct ReviewPalette: Decodable, Sendable {
+    let dark: Bool
     let background: String
     let foreground: String
     let sidebar: String

@@ -56,7 +56,7 @@ struct ReviewTests {
         #expect(try await reloaded.submit(input).revision == submitted.revision)
         let validation = try await library.validate(record.id)
         #expect(validation.sequence == "patches_apply_in_order")
-        #expect(validation.proposalsMissingScreenshots == ["fix"])
+        #expect(validation.complete && validation.issues.isEmpty, "A fully explained review needs no screenshots")
         let state = try #require(validation.proposalStates.first)
         let imageURL = fixture.root.appendingPathComponent("test-image.png")
         let pixels: [UInt8] = [255, 0, 0, 255, 0, 255, 0, 255]
@@ -82,6 +82,7 @@ struct ReviewTests {
         #expect(try await freshLibrary.list().first?.revision == attached.revision)
         let complete = try await freshLibrary.validate(record.id)
         #expect(complete.complete, "\(complete.issues)")
+        #expect(complete.evidenceStatus[try #require(attached.evidence.first).id] == "matches_captured_state_agent_supplied")
         #expect(try await fixture.git(["status", "--porcelain=v1"]) == originalStatus)
         let url = try await freshLibrary.evidenceURL(record.id, evidenceID: #require(attached.evidence.first).id)
         let source = try #require(CGImageSourceCreateWithURL(url as CFURL, nil))

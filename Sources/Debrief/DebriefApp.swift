@@ -21,9 +21,11 @@ struct DebriefApp: App {
         .windowToolbarStyle(.unified)
         .commands {
             CommandGroup(replacing: .newItem) {
+                Button("Browse Projects") { store.showProjects() }
+                    .keyboardShortcut("p", modifiers: [.command, .shift])
                 Button("Open Folder…") { store.openFolder() }
                     .keyboardShortcut("o")
-                Button("Reload Taskport Projects") { Task { await store.loadProjects(); await store.selectProject(store.selectedProjectID) } }
+                Button("Reload Projects") { Task { await store.loadProjects(); await store.selectProject(store.selectedProjectID) } }
                     .keyboardShortcut("r", modifiers: [.command, .shift])
             }
             CommandMenu("Review") {

@@ -4,7 +4,13 @@ struct CopyPromptMenu: View {
     @Bindable var store: WorkspaceStore
     @State private var showingFeedback = false
     var body: some View {
+        let path = store.reviewMode ? store.selectedReviewFile?.path : store.selectedFile?.path
         Menu {
+            Button("Copy Filename") { copyFileValue(path.map { ($0 as NSString).lastPathComponent }) }
+                .disabled(path == nil)
+            Button("Copy Relative Path") { copyFileValue(path) }
+                .disabled(path == nil)
+            Divider()
             Button("Copy current file prompt") { copy("file") }
                 .disabled(store.reviewMode ? store.selectedReviewFileID == nil : store.selectedFile == nil)
             if store.reviewMode {
@@ -17,8 +23,13 @@ struct CopyPromptMenu: View {
                 Button("Copy all changes prompt") { copy("changes") }.disabled(store.files.isEmpty)
             }
         } label: { Image(systemName: "doc.on.clipboard") }
-        .menuStyle(.borderlessButton).fixedSize().help("Copy context as a prompt").accessibilityLabel("Copy as prompt")
+        .menuStyle(.borderlessButton).fixedSize().help("Copy filename, path, or context").accessibilityLabel("Copy context")
         .popover(isPresented: $showingFeedback) { Text(store.contextFeedback ?? "Prompt copied.").font(.callout).padding(14).frame(maxWidth: 320) }
+    }
+    private func copyFileValue(_ value: String?) {
+        guard let value else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(value, forType: .string)
     }
     private func copy(_ scope: String) { Task { await store.copyContext(scope: scope); showingFeedback = true } }
 }

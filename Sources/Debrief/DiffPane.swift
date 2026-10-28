@@ -11,6 +11,7 @@ struct DiffPane: View {
                 Text(store.selectedFile?.path ?? "Changes")
                     .font(.system(size: 12, weight: .medium)).lineLimit(1).truncationMode(.middle)
                     .textSelection(.enabled)
+                if let stats = store.selectedFileStatistics { LineChangeBadge(stats: stats) }
                 Spacer(minLength: 8)
                 CopyPromptMenu(store: store)
                 Picker("Diff layout", selection: $store.unified) {
@@ -57,7 +58,10 @@ struct DiffPane: View {
                     store.diffError = error
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                if store.isLoadingDiff {
+                if let document = store.document, document.images != nil, !store.isLoadingDiff {
+                    ImageFilePreview(document: document)
+                        .background(Color(reviewHex: palette.background))
+                } else if store.isLoadingDiff {
                     ProgressView().controlSize(.small)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                         .background(Color(reviewHex: palette.background))
@@ -103,5 +107,33 @@ struct IconToggleStyle: ToggleStyle {
         .buttonStyle(.plain)
         .accessibilityAddTraits(.isToggle)
         .accessibilityValue(configuration.isOn ? "On" : "Off")
+    }
+}
+
+struct LineChangeBadge: View {
+    let stats: LineChangeStats
+    var body: some View {
+        if !stats.isBinary && (stats.hasChanges || stats.buildEstimate != nil) {
+            HStack(spacing: 7) {
+                if let estimate = stats.buildEstimate {
+                    BuildDeltaBadge(estimate: estimate)
+                } else {
+                    Text("+\(stats.additions)").foregroundStyle(.green)
+                    Text("−\(stats.deletions)").foregroundStyle(.red)
+                }
+            }.font(.system(size: 11, weight: .medium, design: .monospaced)).fixedSize()
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(stats.buildEstimate?.accessibilityLabel ?? "\(stats.additions) lines added, \(stats.deletions) lines removed")
+        }
+    }
+}
+
+struct BuildDeltaBadge: View {
+    let estimate: BuildLineEstimate
+    var body: some View {
+        Text(estimate.label)
+            .foregroundStyle(estimate.isPending || estimate.isUnavailable || estimate.delta == 0 ? Color.secondary : estimate.delta > 0 ? .green : .red)
+            .help(estimate.accessibilityLabel)
+            .accessibilityLabel(estimate.accessibilityLabel)
     }
 }

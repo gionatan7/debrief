@@ -1,0 +1,135 @@
+import Foundation
+
+struct ProjectGroup: Codable, Identifiable, Equatable, Sendable {
+    let id: String
+    var name: String
+}
+
+struct ProjectOrganization: Codable, Equatable, Sendable {
+    var groups: [ProjectGroup] = []
+    var assignments: [String: String] = [:]
+    var order: [String] = []
+    var sorting = "manual"
+    var grouped = true
+}
+
+extension WorkspaceStore {
+    func organizedProjects(groupID: String? = nil, all: Bool = false) -> [WorkspaceProject] {
+        let ranks = projectOrganization.order.enumerated().reduce(into: [String: Int]()) { $0[$1.element] = $1.offset }
+        let knownGroups = Set(projectOrganization.groups.map(\.id))
+        return projects.filter { project in
+            if all || !projectOrganization.grouped { return true }
+            let assigned = projectOrganization.assignments[project.directory].flatMap { knownGroups.contains($0) ? $0 : nil }
+            return assigned == groupID
+        }.sorted { left, right in
+            if projectOrganization.sorting == "recent" {
+                let lhs = projectActivityDates[left.directory] ?? .distantPast
+                let rhs = projectActivityDates[right.directory] ?? .distantPast
+                if lhs != rhs { return lhs > rhs }
+            } else if projectOrganization.sorting == "manual" {
+                let lhs = ranks[left.directory] ?? Int.max, rhs = ranks[right.directory] ?? Int.max
+                if lhs != rhs { return lhs < rhs }
+            }
+            let order = left.name.localizedStandardCompare(right.name)
+            return order == .orderedSame ? left.directory < right.directory : order == .orderedAscending
+        }
+    }
+
+    func setProjectSorting(_ value: String) {
+        guard ["manual", "name", "recent"].contains(value) else { return }
+        if value != projectOrganization.sorting {
+            projectOrganization.sorting = value
+            savePreferences()
+        }
+        if value == "recent" { Task { await refreshProjectActivity() } }
+    }
+
+    func setProjectsGrouped(_ value: Bool) {
+        guard value != projectOrganization.grouped else { return }
+        projectOrganization.grouped = value
+        savePreferences()
+    }
+
+    func saveProjectGroup(id: String? = nil, name: String) {
+        let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty, name.count <= 80,
+              !projectOrganization.groups.contains(where: { $0.id != id && $0.name.localizedCaseInsensitiveCompare(name) == .orderedSame }) else { return }
+        if let index = projectOrganization.groups.firstIndex(where: { $0.id == id }) { projectOrganization.groups[index].name = name }
+        else { projectOrganization.groups.append(ProjectGroup(id: UUID().uuidString, name: name)) }
+        savePreferences()
+    }
+
+    func removeProjectGroup(_ id: String) {
+        projectOrganization.groups.removeAll { $0.id == id }
+        projectOrganization.assignments = projectOrganization.assignments.filter { $0.value != id }
+        savePreferences()
+    }
+
+    func assignProject(_ directory: String, groupID: String?) {
+        guard groupID == nil || projectOrganization.groups.contains(where: { $0.id == groupID }) else { return }
+        projectOrganization.assignments[directory] = groupID
+        savePreferences()
+    }
+
+    func moveProjects(_ members: [WorkspaceProject], from offsets: IndexSet, to destination: Int) {
+        guard projectOrganization.sorting == "manual", offsets.allSatisfy({ members.indices.contains($0) }), (0...members.count).contains(destination) else { return }
+        var paths = members.enumerated().filter { !offsets.contains($0.offset) }.map { $0.element.directory }
+        paths.insert(contentsOf: offsets.sorted().map { members[$0].directory }, at: destination - offsets.filter { $0 < destination }.count)
+        let moved = Set(paths)
+        var order = organizedProjects(all: true).map(\.directory).filter { !moved.contains($0) }
+        order += paths
+        projectOrganization.order = order
+        savePreferences()
+    }
+
+    func showProjects() { browsingProjects = true }
+
+    func invalidateProjectActivity() {
+        projectActivityTask?.cancel()
+        projectActivityTask = nil
+        projectActivityRequest = UUID()
+        projectActivityLoaded = nil
+        isLoadingProjectActivity = false
+    }
+
+    /// Reads activity only for Recent sorting, in one bounded scan, then publishes the ordering once.
+    func refreshProjectActivity(force: Bool = false) async {
+        guard projectOrganization.sorting == "recent" else { return }
+        if let task = projectActivityTask { await task.value; return }
+        let catalog = projects
+        if !force, projectActivityCatalog == catalog, let loaded = projectActivityLoaded, Date().timeIntervalSince(loaded) < 30 { return }
+        let request = UUID()
+        projectActivityRequest = request
+        isLoadingProjectActivity = true
+        let library = reviewLibrary
+        let task = Task { [weak self] in
+            defer {
+                if let self, self.projectActivityRequest == request {
+                    self.projectActivityTask = nil
+                    self.isLoadingProjectActivity = false
+                }
+            }
+            let reviews = (try? await library.list()) ?? []
+            let formatter = ISO8601DateFormatter()
+            let reviewDates = reviews.compactMap { review in formatter.date(from: review.createdAt).map { (review.repository, $0) } }
+            var dates: [String: Date] = [:]
+            for project in catalog {
+                guard !Task.isCancelled else { return }
+                let repositories = (try? await ProjectDiscovery.repositories(in: project)) ?? []
+                let roots = Set(repositories.map(\.directory))
+                var newest = reviewDates.filter { roots.contains($0.0) || $0.0 == project.directory || $0.0.hasPrefix(project.directory + "/") }.map(\.1).max()
+                for repository in repositories {
+                    guard !Task.isCancelled else { return }
+                    if let commit = try? await GitService.lastCommitDate(in: repository), newest == nil || commit > newest! { newest = commit }
+                }
+                dates[project.directory] = newest
+            }
+            guard !Task.isCancelled, let self, self.projectActivityRequest == request, self.projects == catalog else { return }
+            self.projectActivityDates = dates
+            self.projectActivityCatalog = catalog
+            self.projectActivityLoaded = Date()
+        }
+        projectActivityTask = task
+        await task.value
+    }
+}

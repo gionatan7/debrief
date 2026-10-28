@@ -6,6 +6,12 @@ public enum CLIArguments {
 
     debrief status | capabilities | launch [--app PATH] | quit | restart [--app PATH]
     debrief projects list | reload | open --directory PATH | select PROJECT_ID
+    debrief projects import --file PROJECTS_JSON
+    debrief projects update PROJECT_ID [--name NAME] [--directory PATH]
+    debrief projects remove PROJECT_ID
+    debrief projects organize [--sort manual|name|recent] [--grouped true|false]
+    debrief projects group PROJECT_ID --group GROUP_ID|none
+    debrief groups list | add --name NAME | rename GROUP_ID --name NAME | remove GROUP_ID
     debrief repositories list [--project PROJECT_ID] [--offset N] [--limit N]
     debrief repositories select REPOSITORY_ID
     debrief changes list [--repository REPOSITORY_ID] [--comparison combined|staged|unstaged|baseline] [--baseline REF] [--offset N] [--limit N]
@@ -13,25 +19,30 @@ public enum CLIArguments {
     debrief changes show
     debrief changes content --side before|after [--offset N] [--limit N]
     debrief view get
-    debrief view set [--theme cobalt2|dark|light|system] [--layout split|unified] [--tree true|false] [--wrap true|false] [--collapse true|false] [--filter TEXT]
+    debrief view set [--theme cobalt2|dark|light|system] [--layout split|unified] [--tree true|false] [--build true|false] [--wrap true|false] [--collapse true|false] [--exclude-tests true|false] [--filter TEXT]
       [--comparison combined|staged|unstaged|baseline] [--baseline REF] [--browse changes|reviews]
       [--review-tab diff|screenshots] [--comments true|false]
-    debrief navigate next | previous
+    debrief navigate next | previous | projects
     debrief refresh | reveal
-    debrief reviews list [--offset N] [--limit N]
+    debrief reviews list [--repository REPOSITORY_ID | --all true] [--thread THREAD_ID] [--state active|archived|discarded|all] [--offset N] [--limit N]
+    debrief reviews archive REVIEW_ID [--expected-revision N] [--commits SHA1,SHA2] [--thread THREAD_ID]
+    debrief reviews discard REVIEW_ID [--expected-revision N] [--thread THREAD_ID]
+    debrief reviews restore REVIEW_ID [--expected-revision N] [--thread THREAD_ID]
     debrief reviews capture --repository REPOSITORY_ID --title TITLE --mutation-id UUID
-      [--comparison combined|staged|unstaged|baseline] [--baseline REF] [--paths-file JSON_FILE]
+      [--comparison combined|staged|unstaged|baseline] [--baseline REF] [--paths-file JSON_FILE | --all true] [--thread THREAD_ID] [--show true|false]
+    debrief reviews update REVIEW_ID --expected-revision N --mutation-id UUID [--title TITLE] [--paths-file JSON_FILE] [--thread THREAD_ID] [--show true|false]
+    debrief reviews scope REVIEW_ID --expected-revision N --mutation-id UUID --blocks-file JSON_FILE [--show true|false]
     debrief reviews show REVIEW_ID [--proposal PROPOSAL_ID] [--file-id FILE_ID]
     debrief reviews focus REVIEW_ID --block-id BLOCK_ID [--proposal PROPOSAL_ID]
     debrief reviews next-comment | previous-comment
     debrief reviews files REVIEW_ID [--offset N] [--limit N]
-    debrief reviews blocks REVIEW_ID [--file-id FILE_ID] [--offset N] [--limit N]
+    debrief reviews blocks REVIEW_ID [--file-id FILE_ID] [--unexplained true] [--summary true] [--offset N] [--limit N]
     debrief reviews content REVIEW_ID --file-id FILE_ID --side before|after [--offset N] [--limit N]
     debrief reviews template REVIEW_ID
     debrief reviews proposal REVIEW_ID --proposal PROPOSAL_ID
     debrief reviews submit --file JSON_FILE
     debrief reviews attach --file JSON_FILE
-    debrief reviews validate REVIEW_ID
+    debrief reviews validate REVIEW_ID [--show true]
     debrief reviews patch REVIEW_ID --proposal PROPOSAL_ID [--offset N] [--limit N]
     debrief reviews evidence REVIEW_ID --evidence-id EVIDENCE_ID
     debrief storage status
@@ -54,10 +65,14 @@ public enum CLIArguments {
     Capture returns immutable file/block IDs. Read blocks, fill a template, submit with
     expectedRevision and a UUID mutationID, then validate to obtain screenshot state IDs.
     Attach actual PNG/JPEG screenshots with proposal/combined scope and before/after phase.
-    Every block needs a What/Why note and one proposal; every proposal needs an after image.
+    Open captured diffs immediately with --show true; add notes progressively with merge: true.
+    Every block needs a What/Why note and one proposal for complete annotation. UI screenshots are optional.
     Binary, oversized, and submodule previews may require manual review; completeness
     and patch replay support are reported explicitly. Builds/tests are agent-reported.
     Proposals and patch export do not stage, commit, or apply changes to your repository.
+    Archive keeps completed groups in Settings; Discard hides unwanted groups there. Both
+    retain snapshots/images, are idempotent, and can be undone with reviews restore.
+    List defaults to active; use --state all for the full library. Storage purge deletes data.
 
     Storage purge/cleanup preview by default; execution requires --confirm true and the
     returned --plan-id. Text purging removes complete reviews, including remaining images.
@@ -86,20 +101,30 @@ public enum CLIArguments {
             "status": (nil, []), "capabilities": (nil, []), "launch": (nil, ["app"]), "quit": (nil, []), "restart": (nil, ["app"]),
             "refresh": (nil, []), "reveal": (nil, []), "install": (nil, ["directory"]),
             "projects.list": (nil, []), "projects.reload": (nil, []), "projects.open": (nil, ["directory"]), "projects.select": ("project", []),
+            "projects.import": (nil, ["file"]),
+            "projects.update": ("project", ["name", "directory"]), "projects.remove": ("project", []),
+            "projects.organize": (nil, ["sort", "grouped"]), "projects.group": ("project", ["group"]),
+            "groups.list": (nil, []), "groups.add": (nil, ["name"]), "groups.rename": ("group", ["name"]), "groups.remove": ("group", []),
             "repositories.list": (nil, ["project", "offset", "limit"]), "repositories.select": ("repository", []),
             "changes.list": (nil, ["repository", "comparison", "baseline", "offset", "limit"]),
             "changes.select": (nil, ["path", "repository", "comparison", "baseline"]), "changes.show": (nil, []), "changes.content": (nil, ["side", "offset", "limit"]),
-            "view.get": (nil, []), "view.set": (nil, ["theme", "layout", "tree", "wrap", "collapse", "filter", "comparison", "baseline", "browse", "review-tab", "comments"]),
+            "view.get": (nil, []), "view.set": (nil, ["theme", "layout", "tree", "build", "wrap", "collapse", "filter", "comparison", "baseline", "browse", "review-tab", "comments", "exclude-tests"]),
             "navigate.next": (nil, []), "navigate.previous": (nil, []),
-            "reviews.list": (nil, ["offset", "limit"]),
-            "reviews.capture": (nil, ["repository", "title", "mutation-id", "comparison", "baseline", "paths-file"]),
+            "navigate.projects": (nil, []),
+            "reviews.list": (nil, ["repository", "all", "offset", "limit", "thread", "state"]),
+            "reviews.archive": ("review", ["expected-revision", "commits", "thread"]),
+            "reviews.discard": ("review", ["expected-revision", "thread"]),
+            "reviews.restore": ("review", ["expected-revision", "thread"]),
+            "reviews.capture": (nil, ["repository", "title", "mutation-id", "comparison", "baseline", "paths-file", "thread", "all", "show"]),
+            "reviews.update": ("review", ["title", "paths-file", "expected-revision", "mutation-id", "thread", "show"]),
+            "reviews.scope": ("review", ["blocks-file", "expected-revision", "mutation-id", "show"]),
             "reviews.show": ("review", ["proposal", "file-id"]), "reviews.files": ("review", ["offset", "limit"]),
             "reviews.focus": ("review", ["block-id", "proposal"]),
             "reviews.next-comment": (nil, []), "reviews.previous-comment": (nil, []),
-            "reviews.blocks": ("review", ["file-id", "offset", "limit"]), "reviews.content": ("review", ["file-id", "side", "offset", "limit"]),
+            "reviews.blocks": ("review", ["file-id", "offset", "limit", "unexplained", "summary"]), "reviews.content": ("review", ["file-id", "side", "offset", "limit"]),
             "reviews.template": ("review", []), "reviews.submit": (nil, ["file"]), "reviews.attach": (nil, ["file"]),
             "reviews.proposal": ("review", ["proposal"]),
-            "reviews.validate": ("review", []), "reviews.patch": ("review", ["proposal", "offset", "limit"]), "reviews.evidence": ("review", ["evidence-id"]),
+            "reviews.validate": ("review", ["show"]), "reviews.patch": ("review", ["proposal", "offset", "limit"]), "reviews.evidence": ("review", ["evidence-id"]),
             "storage.status": (nil, []), "storage.reviews": (nil, ["offset", "limit"]),
             "storage.retention": (nil, ["images", "text"]),
             "storage.purge": (nil, ["scope", "review", "repository", "all", "older-than", "confirm", "plan-id"]),
@@ -120,10 +145,10 @@ public enum CLIArguments {
             guard spec.1.contains(key), values[key] == nil, cursor + 1 < arguments.count else { throw ControlError("Unknown, duplicate, or missing value for \(flag).") }
             values[key] = arguments[cursor + 1]; cursor += 2
         }
-        for key in ["offset", "limit"] where values[key] != nil {
+        for key in ["offset", "limit", "expected-revision"] where values[key] != nil {
             guard let number = Int(values[key]!), number >= (key == "limit" ? 1 : 0), number <= 1_000_000 else { throw ControlError("Invalid --\(key).") }
         }
-        for key in ["tree", "wrap", "collapse", "comments", "all", "confirm"] where values[key] != nil {
+        for key in ["tree", "wrap", "collapse", "comments", "exclude-tests", "build", "grouped", "all", "confirm", "unexplained", "summary", "show"] where values[key] != nil {
             guard ["true", "false"].contains(values[key]!) else { throw ControlError("--\(key) must be true or false.") }
         }
         return ControlRequest(command, values)

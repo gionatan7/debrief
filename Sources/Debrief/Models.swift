@@ -71,7 +71,7 @@ struct ChangeSection: Equatable, Identifiable, Sendable {
     let comparison: Comparison
     let changes: [FileChange]
     var id: Comparison { comparison }
-    var title: String { comparison == .staged ? "Staged Changes" : "Changes" }
+    var title: String { comparison == .staged ? "Staged" : "Changes" }
 
     /// Partially staged files intentionally belong to both sections.
     static func sections(for files: [ChangedFile], comparison: Comparison) -> [ChangeSection] {
@@ -104,6 +104,28 @@ struct ChangeTreeNode: Identifiable, Equatable, Sendable {
         return .directory(FileChange.ID(path: path, comparison: comparison))
     }
 
+    struct Row: Identifiable, Equatable, Sendable {
+        let id: ChangeTreeNode.ID
+        let path: String
+        let comparison: Comparison
+        let change: FileChange?
+        let depth: Int
+        var name: String { (path as NSString).lastPathComponent }
+    }
+
+    /// Collapsed descendants are removed from the list, even when one remains selected in the diff.
+    static func visibleRows(in nodes: [ChangeTreeNode], expanded: Set<ID>) -> [Row] {
+        var rows: [Row] = []
+        var pending = nodes.reversed().map { ($0, 0) }
+        while let (node, depth) = pending.popLast() {
+            rows.append(Row(id: node.id, path: node.path, comparison: node.comparison, change: node.change, depth: depth))
+            if expanded.contains(node.id) {
+                for child in node.children.reversed() { pending.append((child, depth + 1)) }
+            }
+        }
+        return rows
+    }
+
     /// Keeps folders first and distinguishes a deleted file from its replacement directory.
     static func nodes(for changes: [FileChange], parent: String = "") -> [ChangeTreeNode] {
         let prefix = parent.isEmpty ? "" : parent + "/"
@@ -130,6 +152,34 @@ struct ChangeTreeNode: Identifiable, Equatable, Sendable {
     }
 }
 
+struct FileBrowserDisclosureState {
+    var expandedFolders: Set<ChangeTreeNode.ID> = []
+    var collapsedSections: Set<Comparison> = []
+    private var stagedPaths: Set<String> = []
+    private var stagedRepositoryID: String?
+
+    /// Reveal newly staged paths without changing either section's explicit collapse state.
+    mutating func observeStagedFiles(_ paths: Set<String>, repositoryID: String?, reveal: Bool) {
+        let previous = stagedRepositoryID == repositoryID ? stagedPaths : []
+        stagedPaths = paths
+        stagedRepositoryID = repositoryID
+        guard reveal else { return }
+        for file in paths.subtracting(previous) {
+            var parent = (file as NSString).deletingLastPathComponent
+            while !parent.isEmpty {
+                expandedFolders.insert(.directory(FileChange.ID(path: parent, comparison: .staged)))
+                parent = (parent as NSString).deletingLastPathComponent
+            }
+        }
+    }
+
+    mutating func resetFolders() {
+        expandedFolders.removeAll()
+        stagedPaths.removeAll()
+        stagedRepositoryID = nil
+    }
+}
+
 struct DiffDocument: Equatable, Encodable, Sendable {
     let path: String
     var original = ""
@@ -139,6 +189,84 @@ struct DiffDocument: Equatable, Encodable, Sendable {
     var notice: String?
     var originalDigest: String?
     var modifiedDigest: String?
+    var images: ImageComparison?
+}
+
+struct BuildLineEstimate: Equatable, Encodable, Sendable {
+    var delta = 0
+    var isPending = false
+    var isUnavailable = false
+
+    var label: String {
+        if isPending { return "~…" }
+        if isUnavailable { return "~ N/A" }
+        return "~\(abs(delta))"
+    }
+    var accessibilityLabel: String {
+        if isPending { return "Calculating build NLOC estimate" }
+        if isUnavailable { return "Build NLOC estimate unavailable" }
+        return "Estimated build NLOC: \(abs(delta)) lines \(delta < 0 ? "removed" : "added") net"
+    }
+}
+
+struct LineChangeStats: Equatable, Encodable, Sendable {
+    var additions = 0
+    var deletions = 0
+    var isBinary = false
+    var isApproximate = false
+    var isPending = false
+    var isUnavailable = false
+    var buildEstimate: BuildLineEstimate?
+    var delta: Int { additions - deletions }
+    var hasChanges: Bool { !isBinary && (additions > 0 || deletions > 0) }
+
+    func withBuildEstimate(_ measurement: LineChangeStats?) -> LineChangeStats {
+        var result = self
+        result.isBinary = isBinary || measurement?.isBinary == true
+        guard !result.isBinary else { return result }
+        result.buildEstimate = BuildLineEstimate(delta: measurement?.delta ?? 0,
+            isPending: measurement == nil || measurement?.isPending == true,
+            isUnavailable: measurement?.isUnavailable == true)
+        return result
+    }
+
+    static func total<S: Sequence>(_ values: S) -> LineChangeStats where S.Element == LineChangeStats {
+        values.reduce(into: LineChangeStats()) { result, value in
+            result.additions += value.additions
+            result.deletions += value.deletions
+            result.isApproximate = result.isApproximate || value.isApproximate
+            result.isPending = result.isPending || value.isPending
+            result.isUnavailable = result.isUnavailable || value.isUnavailable
+            if let estimate = value.buildEstimate {
+                var combined = result.buildEstimate ?? BuildLineEstimate()
+                combined.delta += estimate.delta
+                combined.isPending = combined.isPending || estimate.isPending
+                combined.isUnavailable = combined.isUnavailable || estimate.isUnavailable
+                result.buildEstimate = combined
+            }
+        }
+    }
+}
+
+enum TestFilePath {
+    /// Recognizes conventional test directories and filenames without inspecting file contents.
+    static func matches(_ path: String) -> Bool {
+        let components = path.split(separator: "/")
+        guard let filename = components.last else { return false }
+        if components.dropLast().contains(where: { component in
+            let name = component.lowercased()
+            return ["test", "tests", "__tests__", "spec", "specs", "__snapshots__", "__mocks__", "testdata", "e2e", "cypress"].contains(name)
+                || component.hasSuffix("Tests")
+                || ["-tests", "_tests", ".tests"].contains(where: name.hasSuffix)
+        }) { return true }
+        let parts = filename.lowercased().split(separator: ".")
+        if parts.dropLast().contains(where: { $0 == "test" || $0 == "tests" || $0 == "spec" || $0 == "specs" }) { return true }
+        let stem = (String(filename) as NSString).deletingPathExtension
+        let lowerStem = stem.lowercased()
+        return lowerStem.hasPrefix("test_") || lowerStem.hasPrefix("spec_")
+            || ["_test", "_tests", "_spec", "_specs", "_unittest", "_browsertest", "-test", "-tests", "-spec", "-specs"].contains(where: lowerStem.hasSuffix)
+            || ["Test", "Tests", "Spec", "Specs"].contains(where: stem.hasSuffix)
+    }
 }
 
 struct RepositoryError: LocalizedError, Sendable {

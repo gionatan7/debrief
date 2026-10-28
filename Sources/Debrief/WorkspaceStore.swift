@@ -6,14 +6,43 @@ import DebriefControl
 @MainActor @Observable
 final class WorkspaceStore {
     var projects: [WorkspaceProject] = []
+    var projectOrganization = ProjectOrganization()
+    var projectActivityDates: [String: Date] = [:]
+    var isLoadingProjectActivity = false
+    @ObservationIgnored var projectActivityTask: Task<Void, Never>?
+    @ObservationIgnored var projectActivityRequest = UUID()
+    @ObservationIgnored var projectActivityCatalog: [WorkspaceProject] = []
+    @ObservationIgnored var projectActivityLoaded: Date?
+    var browsingProjects = true
     var selectedProjectID: String?
     var repositories: [Repository] = []
+    private(set) var pendingRepositoryID: String?
+    @ObservationIgnored private var repositorySelectionTask: Task<Void, Never>?
+    @ObservationIgnored private var repositorySelectionRequest = UUID()
+    @ObservationIgnored private var fileLoadRequest = UUID()
+    @ObservationIgnored private var diffLoadRequest = UUID()
     var selectedRepositoryID: String? {
-        didSet { if oldValue != selectedRepositoryID { clearSelection() } }
+        didSet {
+            if oldValue != selectedRepositoryID {
+                clearSelection()
+                if activeReview?.repository != selectedRepositoryID {
+                    clearReviewSelection()
+                    isLoadingReview = reviewMode && currentRepositoryReview != nil
+                }
+            }
+        }
     }
     var files: [ChangedFile] = [] {
         didSet { if oldValue != files { updateFileSections() } }
     }
+    var lineStatistics: [Comparison: [String: LineChangeStats]] = [:]
+    var buildLineStatistics: [Comparison: [String: LineChangeStats]] = [:]
+    var reviewBuildCounts: [String: ReviewBuildLineCounts] = [:]
+    @ObservationIgnored let buildCounter = BuildLineCounter()
+    @ObservationIgnored var buildCountsTask: Task<Void, Never>?
+    @ObservationIgnored var buildCountsRequestKey: String?
+    @ObservationIgnored var buildLineStatisticsKey: String?
+    @ObservationIgnored private var statisticsTask: Task<Void, Never>?
     var selectedChangeID: FileChange.ID? {
         didSet {
             if oldValue != selectedChangeID {
@@ -37,6 +66,12 @@ final class WorkspaceStore {
     var theme: ReviewTheme = .cobalt2 {
         didSet { savePreferences() }
     }
+    var excludeTestFilesFromLineCounts = true {
+        didSet { if oldValue != excludeTestFilesFromLineCounts { savePreferences() } }
+    }
+    var buildMode = false {
+        didSet { if oldValue != buildMode { savePreferences(); scheduleBuildCounts() } }
+    }
     var fileTree = false
     var unified = false
     var wrap = false
@@ -51,11 +86,18 @@ final class WorkspaceStore {
     var refreshVersion = 0
     var navigationRequest = 0
     var navigationDirection = 1
-    var reviewMode = false
+    var reviewMode = false {
+        didSet { if oldValue != reviewMode { scheduleBuildCounts() } }
+    }
     var reviewTab = "diff"
+    var settingsTab = "appearance"
     var reviewCommentsExpanded = true
     var selectedReviewEvidenceID: String?
     var reviewSummaries: [ReviewSummary] = []
+    var reviewGroups: [ReviewRecord] = []
+    var isLoadingReview = false
+    @ObservationIgnored private var currentReviewLoadRequest = UUID()
+    @ObservationIgnored var historicalReviewID: String?
     var activeReview: ReviewRecord?
     var selectedProposalID: String?
     var selectedReviewFileID: String?
@@ -124,6 +166,9 @@ final class WorkspaceStore {
             manualProjects = preferences.projects
             projects = preferences.projects
             preferredProjectDirectory = preferences.projectDirectory
+            projectOrganization = preferences.organization ?? ProjectOrganization()
+            excludeTestFilesFromLineCounts = preferences.excludeTestFilesFromLineCounts ?? true
+            buildMode = preferences.buildMode ?? false
         }
         let arguments = ProcessInfo.processInfo.arguments
         if let flag = arguments.firstIndex(of: "--workspace"), arguments.indices.contains(flag + 1) {
@@ -131,7 +176,7 @@ final class WorkspaceStore {
         } else { initialDirectory = nil }
     }
 
-    deinit { maintenanceTask?.cancel() }
+    deinit { maintenanceTask?.cancel(); statisticsTask?.cancel(); buildCountsTask?.cancel(); repositorySelectionTask?.cancel(); projectActivityTask?.cancel() }
 
     var project: WorkspaceProject? { projects.first { $0.id == selectedProjectID } }
     var repository: Repository? { repositories.first { $0.id == selectedRepositoryID } }
@@ -141,6 +186,18 @@ final class WorkspaceStore {
     var diffKey: String { "\(fileListKey)|\(selectedChangeID?.comparison.rawValue ?? "")|\(selectedChangeID?.path ?? "")|\(resolvedBaseline ?? "")" }
 
     private func clearSelection() {
+        repositorySelectionTask?.cancel()
+        repositorySelectionTask = nil
+        repositorySelectionRequest = UUID()
+        pendingRepositoryID = nil
+        fileLoadRequest = UUID()
+        diffLoadRequest = UUID()
+        isLoadingFiles = false
+        statisticsTask?.cancel()
+        lineStatistics = [:]
+        buildLineStatistics = [:]
+        buildLineStatisticsKey = nil
+        buildCountsTask?.cancel(); buildCountsRequestKey = nil
         documentCache.removeAll()
         documentCacheOrder.removeAll()
         documentCacheBytes = 0
@@ -151,6 +208,70 @@ final class WorkspaceStore {
         resolvedBaseline = nil
         fileError = nil
         diffError = nil
+    }
+
+    func clearReviewSelection() {
+        currentReviewLoadRequest = UUID()
+        isLoadingReview = false
+        historicalReviewID = nil
+        selectedReviewEvidenceID = nil
+        reviewTab = "diff"
+        activeReview = nil; selectedProposalID = nil; selectedReviewFileID = nil
+        reviewGroups = []
+        selectedReviewBlockID = nil; reviewDocument = nil; reviewValidation = nil
+        reviewFocusLine = nil; reviewError = nil
+    }
+
+    var repositoryReviews: [ReviewSummary] { reviewSummaries.filter { $0.repository == selectedRepositoryID } }
+    var currentRepositoryReviews: [ReviewSummary] {
+        let summaries = repositoryReviews
+        let replaced = Set(summaries.compactMap(\.previousReviewID))
+        let legacyHead = summaries.first { $0.threadID == nil && $0.seriesID == nil }?.id
+        var seen = Set<String>()
+        return summaries.filter { summary in
+            guard !replaced.contains(summary.id) else { return false }
+            if summary.threadID == nil && summary.seriesID == nil { return summary.id == legacyHead }
+            return seen.insert(summary.groupID).inserted
+        }.filter { $0.disposition == .active }
+    }
+    var currentRepositoryReview: ReviewSummary? { currentRepositoryReviews.first }
+    var visibleReviewEvidence: [ReviewEvidence] {
+        activeReview?.evidence.filter { selectedProposalID == nil || $0.proposalID == selectedProposalID || $0.id == selectedReviewEvidenceID } ?? []
+    }
+    var viewingHistoricalReview: Bool { activeReview?.id != nil && activeReview?.id == historicalReviewID && !currentRepositoryReviews.contains { $0.id == activeReview?.id } }
+    var selectedReviewFile: ReviewFile? { activeReview?.files.first { $0.id == selectedReviewFileID } }
+    var selectedFileStatistics: LineChangeStats? {
+        guard let change = selectedChangeID else { return nil }
+        let raw = lineStatistics[change.comparison]?[change.path]
+        return buildMode ? raw?.withBuildEstimate(buildLineStatistics[change.comparison]?[change.path]) : raw
+    }
+    var selectedReviewFileStatistics: LineChangeStats {
+        if buildMode, let review = activeReview, let file = selectedReviewFile {
+            return reviewFileStatistics(review, proposalID: selectedProposalID)[file.path] ?? LineChangeStats()
+        }
+        return LineChangeStats(additions: reviewBlocks.reduce(0) { $0 + $1.newCount }, deletions: reviewBlocks.reduce(0) { $0 + $1.oldCount })
+    }
+    var liveLineStatistics: [Comparison: [String: LineChangeStats]] {
+        if buildMode {
+            return Dictionary(uniqueKeysWithValues: lineStatistics.map { comparison, raw in
+                (comparison, Dictionary(uniqueKeysWithValues: raw.map { path, stats in
+                    (path, stats.withBuildEstimate(buildLineStatistics[comparison]?[path]))
+                }))
+            })
+        }
+        return lineStatistics
+    }
+    var fileBrowserStatistics: [Comparison: [String: LineChangeStats]] {
+        guard reviewMode else { return liveLineStatistics }
+        return [.combined: activeReview.map { reviewFileStatistics($0, proposalID: selectedProposalID) } ?? [:]]
+    }
+    func changeStatistics(for comparison: Comparison) -> LineChangeStats? {
+        guard let statistics = liveLineStatistics[comparison] else { return nil }
+        return totalLineStatistics(statistics)
+    }
+    func reviewStatistics(proposalID: String? = nil) -> LineChangeStats {
+        guard let review = activeReview else { return LineChangeStats() }
+        return totalLineStatistics(reviewFileStatistics(review, proposalID: proposalID))
     }
 
     private func updateFileSections() {
@@ -164,20 +285,11 @@ final class WorkspaceStore {
         visibleSections = filter.isEmpty ? changeSections : ChangeSection.sections(for: visibleFiles, comparison: comparison)
     }
 
-    /// Refreshes the Taskport catalog while retaining manually opened folders.
+    /// Reloads Debrief's own project catalog; no external app is consulted.
     func loadProjects() async {
-        isLoadingProjects = true
-        defer { isLoadingProjects = false }
-        do {
-            let imported: [WorkspaceProject]
-            if ProcessInfo.processInfo.environment["DEBRIEF_IMPORT_TASKPORT"] == "0" { imported = [] }
-            else { imported = try await ProjectDiscovery.taskportProjects() }
-            try Task.checkCancellation()
-            let directories = Set(imported.map(\.directory))
-            projects = imported + manualProjects.filter { !directories.contains($0.directory) }
-            projectError = nil
-        } catch is CancellationError { return }
-        catch { projects = manualProjects; projectError = manualProjects.isEmpty ? error.localizedDescription : nil }
+        guard !Task.isCancelled else { return }
+        projects = manualProjects
+        projectError = nil
         if let initialDirectory, !projects.contains(where: { $0.directory == initialDirectory }) {
             appendFolder(URL(fileURLWithPath: initialDirectory))
         }
@@ -204,9 +316,82 @@ final class WorkspaceStore {
         let project = WorkspaceProject(id: path, name: url.lastPathComponent, directory: path)
         manualProjects.append(project)
         projects.append(project)
+        invalidateProjectActivity()
         selectedProjectID = project.id
         projectError = nil
         savePreferences()
+    }
+
+    /// Imports a saved local catalog atomically, retaining existing local names and groups.
+    func importProjects(_ incoming: [WorkspaceProject]) throws {
+        guard incoming.count <= 10000, incoming.allSatisfy({ !$0.id.isEmpty && $0.id.utf8.count <= 4096 && !$0.name.isEmpty && $0.name.utf8.count <= 512 && $0.directory.hasPrefix("/") }) else {
+            throw ControlError("Use a project list with names, unique IDs, and absolute folder paths.")
+        }
+        var byPath = Dictionary(uniqueKeysWithValues: manualProjects.map { ($0.directory, $0) })
+        var order = manualProjects.map(\.directory)
+        for project in incoming {
+            let path = URL(fileURLWithPath: project.directory).resolvingSymlinksInPath().path
+            if byPath[path] == nil {
+                byPath[path] = WorkspaceProject(id: project.id, name: project.name, directory: path)
+                order.append(path)
+            }
+        }
+        let merged = order.compactMap { byPath[$0] }
+        guard Set(merged.map(\.id)).count == merged.count else { throw ControlError("Project IDs must identify unique folders.") }
+        if projects != merged { invalidateProjectActivity() }
+        manualProjects = merged; projects = merged
+        if projectOrganization.order.isEmpty { projectOrganization.order = merged.map(\.directory) }
+        if let preferredProjectDirectory, let preferred = projects.first(where: { $0.directory == preferredProjectDirectory }) { selectedProjectID = preferred.id }
+        else if !projects.contains(where: { $0.id == selectedProjectID }) { selectedProjectID = projects.first?.id }
+        savePreferences()
+    }
+
+    func updateProject(_ id: String, name: String, directory: String) async throws {
+        guard let old = projects.first(where: { $0.id == id }) else { throw ControlError("Project not found.") }
+        let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty, name.utf8.count <= 512 else { throw ControlError("Use a project name of 1–512 bytes.") }
+        guard directory.hasPrefix("/"), (try? URL(fileURLWithPath: directory).resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true else {
+            throw ControlError("Choose an existing absolute folder path.")
+        }
+        let path = URL(fileURLWithPath: directory).resolvingSymlinksInPath().path
+        guard !projects.contains(where: { $0.id != id && $0.directory == path }) else { throw ControlError("That folder is already registered as a project.") }
+        let updated = WorkspaceProject(id: id, name: name, directory: path)
+        manualProjects = manualProjects.map { $0.id == id ? updated : $0 }
+        projects = manualProjects
+        if old.directory != path {
+            projectOrganization.assignments[path] = projectOrganization.assignments.removeValue(forKey: old.directory)
+            projectOrganization.order = projectOrganization.order.map { $0 == old.directory ? path : $0 }
+            projectActivityDates.removeValue(forKey: old.directory)
+            invalidateProjectActivity()
+            if selectedProjectID == id {
+                let browsing = browsingProjects
+                await selectProject(id)
+                browsingProjects = browsing
+            }
+        }
+        if selectedProjectID == id { preferredProjectDirectory = path }
+        savePreferences()
+        if browsingProjects { Task { await refreshProjectActivity() } }
+    }
+
+    /// Unregisters a project; repository files and saved review material are never deleted.
+    func removeProject(_ id: String) async throws {
+        guard let removed = projects.first(where: { $0.id == id }) else { throw ControlError("Project not found.") }
+        manualProjects.removeAll { $0.id == id }
+        projects = manualProjects
+        projectOrganization.assignments.removeValue(forKey: removed.directory)
+        projectOrganization.order.removeAll { $0 == removed.directory }
+        projectActivityDates.removeValue(forKey: removed.directory)
+        invalidateProjectActivity()
+        if selectedProjectID == id {
+            selectedProjectID = nil
+            preferredProjectDirectory = nil
+            reviewMode = false
+            await openProject()
+            browsingProjects = true
+        }
+        savePreferences()
+        if browsingProjects { Task { await refreshProjectActivity() } }
     }
 
     /// GUI bindings and the local control API share these navigation actions.
@@ -216,15 +401,20 @@ final class WorkspaceStore {
         defer { booting = false; ready = true }
         await loadProjects()
         await openProject(); await loadFiles(); await loadDiff(); await reloadReviews()
+        browsingProjects = selectedProjectID == nil
         startRetentionCleanup()
     }
 
-    func selectProject(_ id: String?) async {
-        reviewMode = false
+    func selectProject(_ id: String?, preserveReviewMode: Bool = false) async {
+        let reviewing = preserveReviewMode && reviewMode
+        if preserveReviewMode { reviewRequest += 1 }
+        browsingProjects = false
+        reviewMode = reviewing
         selectedProjectID = id
         preferredProjectDirectory = project?.directory
         savePreferences()
         await openProject(); await loadFiles(); await loadDiff()
+        if reviewing, selectedProjectID == id { await reloadReviews(selectCurrent: true) }
     }
 
     func openPath(_ path: String) async throws {
@@ -235,10 +425,80 @@ final class WorkspaceStore {
         await selectProject(selectedProjectID)
     }
 
-    func selectRepository(_ id: String?) async {
-        reviewMode = false
-        selectedRepositoryID = id
-        await loadFiles(); await loadDiff()
+    func selectRepository(_ id: String?, activateReview: Bool = true) async {
+        if activateReview { reviewRequest += 1 }
+        if pendingRepositoryID == id, let task = repositorySelectionTask { await task.value; return }
+        repositorySelectionTask?.cancel()
+        repositorySelectionTask = nil
+        let request = UUID()
+        repositorySelectionRequest = request
+        pendingRepositoryID = nil
+        isLoadingFiles = false
+        guard id != selectedRepositoryID else {
+            if document == nil { await loadDiff() }
+            if activateReview, reviewMode { await activateCurrentReview() }
+            return
+        }
+        guard let target = repositories.first(where: { $0.id == id }) else {
+            selectedRepositoryID = id
+            return
+        }
+        // Keep the presented repository coherent until its replacement is ready.
+        // A separate pending selection lets the sidebar acknowledge a click immediately.
+        pendingRepositoryID = id
+        isLoadingFiles = true
+        fileLoadRequest = UUID()
+        diffLoadRequest = UUID()
+        statisticsTask?.cancel()
+        let projectID = selectedProjectID, scope = comparison, reference = baselineReference, query = filter
+        let task = Task { [weak self] in
+            defer {
+                if let self, self.repositorySelectionRequest == request {
+                    self.repositorySelectionTask = nil
+                    self.pendingRepositoryID = nil
+                    self.isLoadingFiles = false
+                }
+            }
+            do {
+                let baseline = scope == .baseline ? try await GitService.resolve(reference, in: target) : nil
+                let loaded = try await GitService.files(in: target, comparison: scope, baseline: baseline)
+                let sections = ChangeSection.sections(for: loaded, comparison: scope)
+                let selected = sections.flatMap(\.changes).first { query.isEmpty || $0.file.path.localizedStandardContains(query) }
+                var preview: DiffDocument?
+                var previewError: String?
+                if let selected {
+                    do { preview = try await GitService.document(selected.file, in: target, comparison: selected.comparison, baseline: baseline) }
+                    catch is CancellationError { return }
+                    catch { previewError = error.localizedDescription }
+                }
+                var statistics: [Comparison: [String: LineChangeStats]] = [:]
+                for section in sections {
+                    try Task.checkCancellation()
+                    statistics[section.comparison] = try? await GitService.lineStatistics(in: target, comparison: section.comparison, baseline: baseline, files: section.changes.map(\.file))
+                }
+                try Task.checkCancellation()
+                guard let self, self.repositorySelectionRequest == request, self.selectedProjectID == projectID else { return }
+                // No suspension between identity, rows, labels, counts, and preview publication.
+                self.repositorySelectionTask = nil
+                self.selectedRepositoryID = id
+                self.resolvedBaseline = baseline
+                self.files = loaded
+                self.selectedChangeID = selected?.id
+                self.document = preview
+                self.diffError = previewError
+                self.lineStatistics = statistics
+                self.scheduleBuildCounts()
+            } catch is CancellationError { }
+            catch {
+                guard let self, self.repositorySelectionRequest == request, self.selectedProjectID == projectID else { return }
+                self.repositorySelectionTask = nil
+                self.selectedRepositoryID = id
+                self.fileError = error.localizedDescription
+            }
+        }
+        repositorySelectionTask = task
+        await task.value
+        if activateReview, reviewMode, selectedRepositoryID == id, pendingRepositoryID == nil { await activateCurrentReview() }
     }
 
     func selectChange(_ id: FileChange.ID?) async {
@@ -253,42 +513,142 @@ final class WorkspaceStore {
         await loadFiles(); await loadDiff()
     }
 
-    func reloadReviews() async {
-        do { reviewSummaries = try await reviewLibrary.list() }
-        catch { reviewError = error.localizedDescription }
+    func setReviewMode(_ enabled: Bool) async {
+        let preferredPath = reviewMode ? selectedReviewFile?.path : selectedFile?.path
+        reviewMode = enabled
+        if enabled {
+            isLoadingReview = true
+            await reloadReviews(selectCurrent: true, preferredPath: preferredPath)
+        }
+        else {
+            reviewRequest += 1
+            currentReviewLoadRequest = UUID()
+            isLoadingReview = false
+            if let preferredPath {
+                let candidates = changeSections.flatMap(\.changes).filter { $0.file.path == preferredPath }
+                if let change = candidates.first(where: { $0.id == selectedChangeID }) ?? candidates.first,
+                   change.id != selectedChangeID || document == nil {
+                    await selectChange(change.id)
+                }
+            }
+        }
     }
 
-    func showReview(_ id: String, proposalID: String? = nil, fileID: String? = nil) async throws {
+    func reloadReviews(selectCurrent: Bool = false, preferredPath: String? = nil, activateSelection: Bool = true) async {
+        do {
+            let repositoryID = selectedRepositoryID
+            reviewSummaries = try await reviewLibrary.list()
+            let summaries = currentRepositoryReviews
+            var groups: [ReviewRecord] = []
+            for summary in summaries {
+                if let cached = reviewGroups.first(where: { $0.id == summary.id && $0.revision == summary.revision }) { groups.append(cached) }
+                else { groups.append(try await reviewLibrary.load(summary.id)) }
+            }
+            guard selectedRepositoryID == repositoryID else { return }
+            if viewingHistoricalReview, let activeReview, !groups.contains(where: { $0.id == activeReview.id }) {
+                groups.removeAll { $0.groupID == activeReview.groupID }
+                groups.insert(activeReview, at: 0)
+            }
+            reviewGroups = groups
+            if reviewMode { scheduleBuildCounts() }
+            if !booting, browsingProjects, projectOrganization.sorting == "recent" {
+                invalidateProjectActivity()
+                await refreshProjectActivity()
+            }
+            if activateSelection, reviewMode, selectCurrent || !viewingHistoricalReview || !repositoryReviews.contains(where: { $0.id == historicalReviewID }) {
+                await activateCurrentReview(preferredPath: preferredPath)
+            }
+        }
+        catch { reviewError = error.localizedDescription; isLoadingReview = false }
+    }
+
+    /// Keeps the selected live review when another thread publishes; replacements follow their group.
+    func activateCurrentReview(preferredPath: String? = nil) async {
+        guard reviewMode else { return }
+        let current = currentRepositoryReviews
+        let selected = activeReview.flatMap { active in current.first { $0.groupID == active.groupID } }
+        guard let summary = selected ?? current.first else { clearReviewSelection(); return }
+        guard activeReview?.id != summary.id || activeReview?.revision != summary.revision || preferredPath != nil else {
+            historicalReviewID = nil
+            isLoadingReview = false
+            return
+        }
+        let repositoryID = selectedRepositoryID
+        let request = UUID()
+        currentReviewLoadRequest = request
+        isLoadingReview = true
+        defer { if currentReviewLoadRequest == request { isLoadingReview = false } }
+        do { try await showReview(summary.id, preferredPath: preferredPath, expectedRepositoryID: repositoryID) }
+        catch is CancellationError { }
+        catch { if selectedRepositoryID == repositoryID { reviewError = error.localizedDescription } }
+    }
+
+    func showReview(_ id: String, proposalID: String? = nil, fileID: String? = nil, preferredPath: String? = nil, expectedRepositoryID: String? = nil, validate: Bool = true) async throws {
         reviewRequest += 1
         let request = reviewRequest
         var record = try await reviewLibrary.load(id)
+        guard request == reviewRequest, expectedRepositoryID == nil || (reviewMode && selectedRepositoryID == expectedRepositoryID) else { throw CancellationError() }
         let returningToReview = !reviewMode
         var sourceError: String?
         if repository?.id != record.repository {
             do {
-                if repositories.contains(where: { $0.id == record.repository }) { await selectRepository(record.repository) }
+                if repositories.contains(where: { $0.id == record.repository }) { await selectRepository(record.repository, activateReview: false) }
                 else { try await openPath(record.repository) }
-            } catch { sourceError = "Source workspace unavailable. Captured files are still available." }
+            } catch {
+                sourceError = "Source workspace unavailable. Captured files are still available."
+                if !repositories.contains(where: { $0.id == record.repository }) {
+                    repositories.append(Repository(name: record.repositoryName, directory: record.repository, error: sourceError))
+                }
+                selectedRepositoryID = record.repository
+            }
         }
         record = try await reviewLibrary.load(id)
-        guard request == reviewRequest else { throw CancellationError() }
+        guard request == reviewRequest, expectedRepositoryID == nil || (reviewMode && selectedRepositoryID == expectedRepositoryID) else { throw CancellationError() }
+        var proposalID = proposalID
+        var fileID = fileID
+        if let preferredPath, let file = record.files.first(where: { $0.path == preferredPath }) {
+            let blocks = Set(file.blocks.map(\.id))
+            let matching = record.proposals.filter { !blocks.isDisjoint(with: $0.blockIDs) }
+            proposalID = matching.first(where: { record.id == activeReview?.id && $0.id == selectedProposalID })?.id ?? matching.first?.id
+            fileID = file.id
+        } else if preferredPath != nil, record.id == activeReview?.id {
+            proposalID = record.proposals.first { $0.id == selectedProposalID }?.id
+        }
         if let proposalID, !record.proposals.contains(where: { $0.id == proposalID }) { throw ControlError("Proposal not found.") }
+        let proposalBlocks = proposalID.flatMap { id in record.proposals.first { $0.id == id } }.map { Set($0.blockIDs) }
+        let eligible = record.files.filter { file in proposalBlocks == nil || file.blocks.contains { proposalBlocks!.contains($0.id) } }
+        let previous = record.id == activeReview?.id ? eligible.first { $0.id == selectedReviewFileID } : nil
+        let selectedFileID = fileID ?? previous?.id ?? eligible.first?.id
+        let loaded: DiffDocument?
+        if let selectedFileID { loaded = try await reviewLibrary.document(reviewID: id, fileID: selectedFileID, proposalID: proposalID) }
+        else { loaded = nil }
+        guard request == reviewRequest, expectedRepositoryID == nil || (reviewMode && selectedRepositoryID == expectedRepositoryID) else { throw CancellationError() }
         reviewMode = true
+        if activeReview?.id != record.id || selectedProposalID != proposalID {
+            selectedReviewEvidenceID = nil
+            reviewTab = "diff"
+        }
         activeReview = record
+        historicalReviewID = currentRepositoryReviews.contains { $0.id == id } ? nil : id
+        if !reviewGroups.contains(where: { $0.id == record.id }) {
+            reviewGroups.removeAll { $0.repository != record.repository || $0.groupID == record.groupID }
+            reviewGroups.insert(record, at: 0)
+        }
         selectedProposalID = proposalID
-        selectedReviewFileID = fileID ?? reviewFiles.first?.id
+        selectedReviewFileID = selectedFileID
+        reviewDocument = loaded
+        selectedReviewBlockID = reviewBlocks.first?.id
+        reviewFocusLine = nil
         let needsValidation = returningToReview || reviewValidation?.reviewID != record.id || reviewValidation?.revision != record.revision
         if needsValidation { reviewValidation = nil }
         reviewError = sourceError
-        try await loadReviewDocument()
-        if needsValidation { await validateReview() }
+        if needsValidation && validate { await validateReview() }
+        browsingProjects = false
+        scheduleBuildCounts()
     }
 
     var reviewFiles: [ReviewFile] {
-        guard let review = activeReview else { return [] }
-        guard let proposal = review.proposals.first(where: { $0.id == selectedProposalID }) else { return review.files }
-        let blocks = Set(proposal.blockIDs)
-        return review.files.filter { $0.blocks.contains { blocks.contains($0.id) } }
+        activeReview?.files(in: selectedProposalID) ?? []
     }
 
     func loadReviewDocument() async throws {
@@ -390,13 +750,19 @@ final class WorkspaceStore {
     }
 
     func reviewChanged(_ record: ReviewRecord) async {
-        await reloadReviews()
         if activeReview?.id == record.id {
-            let proposal = record.proposals.contains(where: { $0.id == selectedProposalID }) ? selectedProposalID : nil
-            do { try await showReview(record.id, proposalID: proposal, fileID: selectedReviewFileID) }
-            catch is CancellationError { }
-            catch { reviewError = error.localizedDescription }
+            let changedProposals = activeReview?.proposals != record.proposals
+            activeReview = record
+            reviewValidation = nil
+            // Publishing proposals does not change the full captured diff being read.
+            if changedProposals, selectedProposalID != nil {
+                if !record.proposals.contains(where: { $0.id == selectedProposalID }) { selectedProposalID = nil }
+                do { try await loadReviewDocument() }
+                catch is CancellationError { }
+                catch { reviewError = error.localizedDescription }
+            }
         }
+        await reloadReviews()
     }
 
     /// Switches workspace, releasing its old watcher before discovering linked repositories.
@@ -468,6 +834,8 @@ final class WorkspaceStore {
     }
 
     func refresh() async {
+        if browsingProjects, projectOrganization.sorting == "recent" { await refreshProjectActivity(force: true); return }
+        guard pendingRepositoryID == nil else { return }
         if refreshing { pendingRefresh = true; return }
         refreshing = true
         defer {
@@ -475,10 +843,11 @@ final class WorkspaceStore {
             if pendingRefresh { pendingRefresh = false; scheduleRefresh() }
         }
         let projectID = selectedProjectID
+        let selectionRequest = repositorySelectionRequest
         do {
             let summaries = try await summaries(for: repositories)
             try Task.checkCancellation()
-            guard projectID == selectedProjectID else { return }
+            guard projectID == selectedProjectID, selectionRequest == repositorySelectionRequest else { return }
             repositories = summaries
             refreshVersion += 1
             await loadFiles(); await loadDiff()
@@ -488,22 +857,41 @@ final class WorkspaceStore {
     }
 
     func loadFiles() async {
+        let loadRequest = UUID()
+        fileLoadRequest = loadRequest
         guard let repository else { files = []; selectedChangeID = nil; return }
         isLoadingFiles = true
         fileError = nil
-        defer { isLoadingFiles = false }
+        defer { if fileLoadRequest == loadRequest { isLoadingFiles = false } }
+        let request = fileListKey
         do {
             let baseline = comparison == .baseline ? try await GitService.resolve(baselineReference, in: repository) : nil
             let loaded = try await GitService.files(in: repository, comparison: comparison, baseline: baseline)
             try Task.checkCancellation()
-            guard selectedRepositoryID == repository.id else { return }
+            guard fileLoadRequest == loadRequest, request == fileListKey else { return }
             resolvedBaseline = baseline
             files = loaded
             if !changeSections.flatMap(\.changes).contains(where: { $0.id == selectedChangeID }) {
                 selectedChangeID = visibleSections.first?.changes.first?.id
             }
+            statisticsTask?.cancel()
+            let sections = changeSections
+            statisticsTask = Task { [weak self] in
+                do {
+                    var statistics: [Comparison: [String: LineChangeStats]] = [:]
+                    for section in sections {
+                        statistics[section.comparison] = try await GitService.lineStatistics(in: repository, comparison: section.comparison, baseline: baseline, files: section.changes.map(\.file))
+                        try Task.checkCancellation()
+                    }
+                    guard let self, self.fileLoadRequest == loadRequest, self.fileListKey == request else { return }
+                    // Keep the last counts visible during refresh, then replace every scope together.
+                    if self.lineStatistics != statistics { self.lineStatistics = statistics }
+                    if !self.reviewMode { self.buildCountsRequestKey = nil; self.buildLineStatisticsKey = nil; self.scheduleBuildCounts() }
+                } catch { return }
+            }
         } catch is CancellationError { return }
         catch {
+            guard fileLoadRequest == loadRequest, request == fileListKey else { return }
             files = []
             selectedChangeID = nil
             fileError = error.localizedDescription
@@ -511,6 +899,8 @@ final class WorkspaceStore {
     }
 
     func loadDiff() async {
+        let loadRequest = UUID()
+        diffLoadRequest = loadRequest
         guard let repository, let change = selectedChange else {
             document = nil
             isLoadingDiff = false
@@ -531,13 +921,13 @@ final class WorkspaceStore {
         }
         isLoadingDiff = true
         diffError = nil
-        defer { if request == diffKey { isLoadingDiff = false } }
+        defer { if diffLoadRequest == loadRequest { isLoadingDiff = false } }
         do {
             let loaded = try await GitService.document(change.file, in: repository, comparison: change.comparison, baseline: resolvedBaseline)
             try Task.checkCancellation()
-            guard request == diffKey else { return }
+            guard diffLoadRequest == loadRequest, request == diffKey else { return }
             if loaded != document { document = loaded }
-            let bytes = loaded.original.utf8.count + loaded.modified.utf8.count
+            let bytes = loaded.original.utf8.count + loaded.modified.utf8.count + (loaded.images?.bytes ?? 0)
             if bytes <= 8 * 1024 * 1024 {
                 documentCacheBytes -= documentCache.removeValue(forKey: cacheKey)?.bytes ?? 0
                 documentCacheOrder.removeAll { $0 == cacheKey }
@@ -551,7 +941,7 @@ final class WorkspaceStore {
             }
         } catch is CancellationError { return }
         catch {
-            guard request == diffKey else { return }
+            guard diffLoadRequest == loadRequest, request == diffKey else { return }
             document = nil
             diffError = error.localizedDescription
         }
@@ -571,12 +961,16 @@ final class WorkspaceStore {
         let theme: String
         let projects: [WorkspaceProject]
         let projectDirectory: String?
+        var organization: ProjectOrganization? = nil
+        var excludeTestFilesFromLineCounts: Bool? = nil
+        var buildMode: Bool? = nil
     }
 
-    private func savePreferences() {
+    func savePreferences() {
         do {
             try ControlPaths.preparePrivateDirectory(dataDirectory)
-            let data = try JSONEncoder().encode(Preferences(theme: theme.rawValue, projects: manualProjects, projectDirectory: preferredProjectDirectory))
+            let data = try JSONEncoder().encode(Preferences(theme: theme.rawValue, projects: manualProjects, projectDirectory: preferredProjectDirectory, organization: projectOrganization,
+                                                           excludeTestFilesFromLineCounts: excludeTestFilesFromLineCounts, buildMode: buildMode))
             let destination = dataDirectory.appendingPathComponent("preferences.json")
             let pending = dataDirectory.appendingPathComponent("Pending-preferences-" + UUID().uuidString)
             defer { try? FileManager.default.removeItem(at: pending) }

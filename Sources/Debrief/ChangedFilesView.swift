@@ -1,13 +1,61 @@
 // Compact source-control sections with independent staged and unstaged selections.
 import SwiftUI
 
+enum FileBrowserSelection: Hashable {
+    case change(FileChange.ID)
+    case review(reviewID: String, fileID: String, proposalID: String? = nil)
+}
+
+/// A captured file can appear in several commits; native List identity must include that scope too.
+struct ScopedFileBrowserRow<Item: Identifiable>: Identifiable {
+    struct ID: Hashable {
+        let reviewID: String?
+        let proposalID: String?
+        let itemID: Item.ID
+    }
+    let item: Item
+    let reviewID: String?
+    let proposalID: String?
+    var id: ID { ID(reviewID: reviewID, proposalID: proposalID, itemID: item.id) }
+}
+
 struct ChangedFilesView: View {
     @Bindable var store: WorkspaceStore
     @Environment(\.reviewPalette) private var palette
     @State private var trees: [Comparison: [ChangeTreeNode]] = [:]
-    @State private var expandedFolders: Set<ChangeTreeNode.ID> = []
+    @State private var disclosure = FileBrowserDisclosureState()
+    @State private var folderIDs: Set<ChangeTreeNode.ID> = []
+    @State private var treeRepositoryID: String?
+    @State private var reviewFolderAction = 0
+    @State private var reviewFoldersExpanded = false
+
+    private var sections: [ChangeSection] {
+        guard store.reviewMode else { return store.visibleSections }
+        let changes = store.reviewFiles.filter { store.filter.isEmpty || $0.path.localizedStandardContains(store.filter) }.map {
+            FileChange(file: ChangedFile(path: $0.path, originalPath: $0.oldPath, worktreeStatus: $0.status), comparison: .combined)
+        }
+        return changes.isEmpty ? [] : [ChangeSection(comparison: .combined, changes: changes)]
+    }
+
+    private var selection: FileChange.ID? {
+        store.reviewMode ? store.selectedReviewFile.map { FileChange.ID(path: $0.path, comparison: .combined) } : store.selectedChangeID
+    }
+
+    private var fileCount: Int {
+        store.reviewMode ? store.reviewGroups.reduce(0) { total, review in
+            total + review.files
+                .filter { store.filter.isEmpty || $0.path.localizedStandardContains(store.filter) }.count
+        } : store.visibleFiles.count
+    }
+
+    private var foldersCollapsed: Bool { store.reviewMode ? !reviewFoldersExpanded : disclosure.expandedFolders.isDisjoint(with: folderIDs) }
+
+    private var stagedPaths: Set<String> {
+        Set(store.changeSections.first { $0.comparison == .staged }?.changes.map { $0.file.path } ?? [])
+    }
 
     var body: some View {
+        let statistics = store.fileBrowserStatistics
         VStack(spacing: 0) {
             // Icons and text continue the rows' columns: 26 pt icon edge, then 16 pt icon + 7 pt gap.
             HStack(spacing: 7) {
@@ -18,15 +66,35 @@ struct ChangedFilesView: View {
                         .buttonStyle(.plain).foregroundStyle(.secondary)
                         .accessibilityLabel("Clear file filter")
                 }
+                if store.fileTree {
+                    Button {
+                        if store.reviewMode { reviewFoldersExpanded.toggle(); reviewFolderAction += 1 }
+                        else if disclosure.expandedFolders.isDisjoint(with: folderIDs) { disclosure.expandedFolders.formUnion(folderIDs) }
+                        else { disclosure.expandedFolders.subtract(folderIDs) }
+                    } label: {
+                        Image(systemName: foldersCollapsed ? "rectangle.expand.vertical" : "rectangle.compress.vertical")
+                            .frame(width: 26, height: 22)
+                    }
+                    .buttonStyle(.plain).foregroundStyle(.secondary)
+                    .help(foldersCollapsed ? "Expand all folders" : "Collapse all folders")
+                    .accessibilityLabel(foldersCollapsed ? "Expand all folders" : "Collapse all folders")
+                    .accessibilityIdentifier("toggle-all-file-folders")
+                    .disabled(store.reviewMode ? !store.reviewGroups.contains { $0.files.contains { $0.path.contains("/") } } : folderIDs.isEmpty)
+                }
                 Toggle(isOn: $store.fileTree) { Image(systemName: "list.bullet.indent") }
                     .toggleStyle(IconToggleStyle())
                     .help(store.fileTree ? "Show files as list" : "Show files as tree")
                     .accessibilityLabel("Display files as tree")
                     .accessibilityIdentifier("toggle-file-tree")
+                Toggle(isOn: $store.buildMode) { Image(systemName: "hammer") }
+                    .toggleStyle(IconToggleStyle())
+                    .help("Build mode: estimate code lines without supported-language comments, blank lines or TypeScript types. Totals exclude tests.")
+                    .accessibilityLabel("Build mode")
+                    .accessibilityIdentifier("toggle-build-mode")
             }
             .padding(.leading, 26).padding(.trailing, 10).frame(height: 46)
             Divider()
-            if store.comparison == .baseline {
+            if !store.reviewMode && store.comparison == .baseline {
                 HStack(spacing: 7) {
                     Image(systemName: "point.topleft.down.to.point.bottomright.curvepath").foregroundStyle(.secondary).frame(width: 16)
                     TextField("Commit or branch", text: $store.baselineInput)
@@ -37,41 +105,85 @@ struct ChangedFilesView: View {
                 .padding(.leading, 26).padding(.trailing, 10).padding(.vertical, 12)
                 Divider()
             }
-            List(selection: Binding(get: { store.selectedChangeID }, set: { value in Task { await store.selectChange(value) } })) {
-                ForEach(store.visibleSections) { section in
-                    // A plain row, not a Section header: list and tree modes styled and indented headers differently.
-                    HStack {
-                        Text(section.title)
-                        Spacer()
-                        Text(section.changes.count, format: .number).monospacedDigit()
+            List(selection: Binding<FileBrowserSelection?>(get: {
+                if store.reviewMode, let review = store.activeReview, let file = store.selectedReviewFile { return .review(reviewID: review.id, fileID: file.id, proposalID: store.selectedProposalID) }
+                return visibleSelection.map(FileBrowserSelection.change)
+            }, set: { value in
+                // AppKit can clear the old row while replacing a repository's rows.
+                // The store owns empty-state selection; don't replay that transient deselection.
+                if let value {
+                    switch value {
+                    case let .review(reviewID, fileID, proposalID):
+                        guard store.activeReview?.id != reviewID || store.selectedReviewFileID != fileID || store.selectedProposalID != proposalID else { return }
+                        Task { do { try await store.showReview(reviewID, proposalID: proposalID, fileID: fileID) } catch is CancellationError { } catch { store.reviewError = error.localizedDescription } }
+                    case let .change(value) where store.changeSections.contains(where: { $0.changes.contains { $0.id == value } }):
+                        Task { await store.selectChange(value) }
+                    default: break
                     }
+                }
+            })) {
+                if store.reviewMode {
+                    ForEach(store.reviewGroups, id: \.groupID) { review in
+                        ReviewFileGroup(store: store, review: review, folderAction: reviewFolderAction, expandFolders: reviewFoldersExpanded)
+                    }
+                } else {
+                ForEach(sections) { section in
+                    let total = store.reviewMode ? store.reviewFiles.count : store.changeSections.first { $0.comparison == section.comparison }?.changes.count ?? section.changes.count
+                    // A plain row, not a Section header: list and tree modes styled and indented headers differently.
+                    Button {
+                        if disclosure.collapsedSections.contains(section.comparison) { disclosure.collapsedSections.remove(section.comparison) }
+                        else { disclosure.collapsedSections.insert(section.comparison) }
+                    } label: {
+                        HStack(spacing: 7) {
+                            Image(systemName: disclosure.collapsedSections.contains(section.comparison) ? "chevron.right" : "chevron.down")
+                                .font(.system(size: 9, weight: .semibold)).frame(width: 9)
+                            Text("\(section.title) (\(total))").monospacedDigit()
+                            Spacer()
+                            if store.reviewMode {
+                                LineChangeBadge(stats: store.reviewStatistics(proposalID: store.selectedProposalID))
+                            } else if let stats = store.changeStatistics(for: section.comparison) {
+                                LineChangeBadge(stats: stats).help(store.excludesTestsFromTotals
+                                    ? "Total line changes excluding test files, including files hidden by the filter"
+                                    : "Total line changes in this comparison, including files hidden by the filter")
+                            }
+                        }
+                        .frame(height: 28).contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
                     .font(.system(size: 11, weight: .semibold)).foregroundStyle(.secondary)
-                    .frame(height: 28)
                     .accessibilityAddTraits(.isHeader)
+                    .accessibilityValue(disclosure.collapsedSections.contains(section.comparison) ? "Collapsed" : "Expanded")
+                    .accessibilityIdentifier("toggle-file-section-\(section.comparison.controlName)")
                     .selectionDisabled()
                     .listRowSeparator(.hidden)
-                    // Outline (tree) lists indent rows without a disclosure arrow by 9 pt more.
-                    .listRowInsets(EdgeInsets(top: 0, leading: store.fileTree ? 1 : 10, bottom: 0, trailing: 8))
+                    .listRowInsets(EdgeInsets(top: 0, leading: 10, bottom: 0, trailing: 8))
                     if store.fileTree {
-                        ChangedFileTree(nodes: trees[section.comparison] ?? [], expandedFolders: $expandedFolders,
-                                        revealMatches: !store.filter.isEmpty)
+                        ChangedFileTree(nodes: !disclosure.collapsedSections.contains(section.comparison) && treeRepositoryID == store.selectedRepositoryID ? trees[section.comparison] ?? [] : [],
+                                        statistics: statistics[section.comparison] ?? [:], expandedFolders: $disclosure.expandedFolders)
                     } else {
-                        ForEach(section.changes) { change in
-                            ChangedFileRow(change: change)
-                                .tag(change.id)
+                        ForEach(disclosure.collapsedSections.contains(section.comparison) ? [] : section.changes) { change in
+                            ChangedFileRow(change: change, statistics: statistics[change.comparison]?[change.file.path])
+                                .tag(FileBrowserSelection.change(change.id))
                                 .listRowSeparator(.hidden)
                                 .listRowInsets(EdgeInsets(top: 0, leading: 10, bottom: 0, trailing: 8))
                                 .help(change.file.originalPath.map { "\($0) → \(change.file.path)" } ?? change.file.path)
                         }
                     }
                 }
+                }
             }
+            .id(store.selectedRepositoryID)
             .listStyle(.inset)
             .scrollContentBackground(.hidden)
             .scrollIndicators(.visible)
             .environment(\.defaultMinListRowHeight, 24)
             .overlay {
-                if store.isLoadingFiles { ProgressView().controlSize(.small) }
+                if store.reviewMode {
+                    if store.isLoadingReview && store.activeReview == nil { ProgressView().controlSize(.small) }
+                    else if store.reviewGroups.isEmpty { Text("No reviews").foregroundStyle(.secondary) }
+                    else if store.reviewGroups.allSatisfy({ $0.files.isEmpty }) { Text("No captured changes").foregroundStyle(.secondary) }
+                    else if fileCount == 0 { Text("No matching files").foregroundStyle(.secondary) }
+                } else if store.isLoadingFiles { ProgressView().controlSize(.small) }
                 else if let error = store.fileError {
                     Text(error).font(.callout).foregroundStyle(.secondary).textSelection(.enabled).padding(20)
                 } else if store.files.isEmpty {
@@ -87,69 +199,123 @@ struct ChangedFilesView: View {
             }
             Divider()
             HStack {
-                Text("\(store.visibleFiles.count) files")
+                Text("\(fileCount) files")
                 Spacer()
-                if let repository = store.repository, repository.changes.contains(where: \.isConflicted) {
+                if !store.reviewMode, let repository = store.repository, repository.changes.contains(where: \.isConflicted) {
                     Label("Conflicts", systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
                 }
             }
             .font(.caption).foregroundStyle(.secondary).padding(.leading, 26).padding(.trailing, 10).padding(.vertical, 12)
+            if store.reviewMode { Divider(); ReviewNavigationFooter(store: store) }
         }
         .background(Color(reviewHex: palette.sidebar))
-        .onChange(of: store.visibleSections, initial: true) { if store.fileTree { rebuildTrees() } }
-        .onChange(of: store.fileTree) { if store.fileTree { rebuildTrees() } }
-        .onChange(of: store.selectedChangeID) { if store.fileTree { revealSelection() } }
-        .onChange(of: store.selectedRepositoryID) { expandedFolders.removeAll() }
+        .onChange(of: sections, initial: true) { if store.fileTree { rebuildTrees(revealCurrentSelection: trees.isEmpty) } }
+        .onChange(of: store.fileTree) { if store.fileTree { rebuildTrees(revealCurrentSelection: true) } }
+        .onChange(of: selection) { if store.fileTree { revealSelection() } }
+        .onChange(of: store.selectedRepositoryID) {
+            if store.fileTree { rebuildTrees(revealCurrentSelection: true) }
+            else { disclosure.resetFolders(); trees = [:]; folderIDs = []; treeRepositoryID = nil }
+        }
+        .onChange(of: store.changeSections, initial: true) {
+            disclosure.observeStagedFiles(stagedPaths, repositoryID: store.selectedRepositoryID, reveal: store.fileTree)
+        }
     }
 
-    private func rebuildTrees() {
-        trees = Dictionary(uniqueKeysWithValues: store.visibleSections.map { ($0.comparison, ChangeTreeNode.nodes(for: $0.changes)) })
-        revealSelection()
+    private var visibleSelection: FileChange.ID? {
+        guard let selection,
+              !disclosure.collapsedSections.contains(selection.comparison),
+              store.filter.isEmpty || selection.path.localizedStandardContains(store.filter) else { return nil }
+        if store.fileTree {
+            guard treeRepositoryID == store.selectedRepositoryID else { return nil }
+            var path = (selection.path as NSString).deletingLastPathComponent
+            while !path.isEmpty {
+                guard disclosure.expandedFolders.contains(.directory(FileChange.ID(path: path, comparison: selection.comparison))) else { return nil }
+                path = (path as NSString).deletingLastPathComponent
+            }
+        }
+        return selection
+    }
+
+    private func rebuildTrees(revealCurrentSelection: Bool = false) {
+        let changedRepository = treeRepositoryID != store.selectedRepositoryID
+        if changedRepository {
+            disclosure.resetFolders()
+            treeRepositoryID = store.selectedRepositoryID
+        }
+        trees = Dictionary(uniqueKeysWithValues: sections.map { ($0.comparison, ChangeTreeNode.nodes(for: $0.changes)) })
+        var directories: Set<ChangeTreeNode.ID> = []
+        var pending = trees.values.flatMap { $0 }
+        while let node = pending.popLast() {
+            if node.change == nil {
+                directories.insert(node.id)
+                pending.append(contentsOf: node.children)
+            }
+        }
+        folderIDs = directories
+        // Keep each mode's folder state when switching between live changes and captures.
+        disclosure.observeStagedFiles(stagedPaths, repositoryID: store.selectedRepositoryID, reveal: true)
+        if !store.filter.isEmpty { disclosure.expandedFolders.formUnion(directories) }
+        else if revealCurrentSelection || changedRepository { revealSelection() }
     }
 
     private func revealSelection() {
-        guard let selection = store.selectedChangeID else { return }
+        guard let selection else { return }
         var path = (selection.path as NSString).deletingLastPathComponent
         while !path.isEmpty {
-            expandedFolders.insert(.directory(FileChange.ID(path: path, comparison: selection.comparison)))
+            disclosure.expandedFolders.insert(.directory(FileChange.ID(path: path, comparison: selection.comparison)))
             path = (path as NSString).deletingLastPathComponent
         }
     }
 }
 
-private struct ChangedFileTree: View {
+struct ChangedFileTree: View {
     let nodes: [ChangeTreeNode]
+    let statistics: [String: LineChangeStats]
     @Binding var expandedFolders: Set<ChangeTreeNode.ID>
-    let revealMatches: Bool
+    var reviewID: String? = nil
+    var reviewFileIDs: [String: String] = [:]
+    var proposalID: String? = nil
+    var indentation: CGFloat = 0
 
     var body: some View {
-        ForEach(nodes) { node in
-            if let change = node.change {
-                ChangedFileRow(change: change, showPath: false)
-                    .tag(change.id)
+        ForEach(ChangeTreeNode.visibleRows(in: nodes, expanded: expandedFolders).map {
+            ScopedFileBrowserRow(item: $0, reviewID: reviewID, proposalID: proposalID)
+        }) { scoped in
+            let row = scoped.item
+            if let change = row.change {
+                ChangedFileRow(change: change, statistics: statistics[change.file.path], showPath: false)
+                    .tag(reviewID.flatMap { review in reviewFileIDs[change.file.path].map { FileBrowserSelection.review(reviewID: review, fileID: $0, proposalID: proposalID) } } ?? .change(change.id))
                     .listRowSeparator(.hidden)
-                    .listRowInsets(EdgeInsets(top: 0, leading: 8, bottom: 0, trailing: 8))
+                    .listRowInsets(EdgeInsets(top: 0, leading: 26 + indentation + CGFloat(row.depth) * 16, bottom: 0, trailing: 8))
                     .help(change.file.originalPath.map { "\($0) → \(change.file.path)" } ?? change.file.path)
             } else {
-                DisclosureGroup(isExpanded: Binding(
-                    get: { revealMatches || expandedFolders.contains(node.id) },
-                    set: { if $0 { expandedFolders.insert(node.id) } else { expandedFolders.remove(node.id) } }
-                )) {
-                    ChangedFileTree(nodes: node.children, expandedFolders: $expandedFolders, revealMatches: revealMatches)
+                Button {
+                    if expandedFolders.contains(row.id) { expandedFolders.remove(row.id) }
+                    else { expandedFolders.insert(row.id) }
                 } label: {
-                    Label(node.name, systemImage: "folder")
-                        .font(.system(size: 12)).lineLimit(1).truncationMode(.middle)
-                        .frame(height: 24).help(node.path)
-                        .selectionDisabled()
+                    HStack(spacing: 7) {
+                        Image(systemName: expandedFolders.contains(row.id) ? "chevron.down" : "chevron.right")
+                            .font(.system(size: 9, weight: .semibold)).foregroundStyle(.secondary).frame(width: 9)
+                        Image(systemName: "folder").frame(width: 16)
+                        Text(row.name).lineLimit(1).truncationMode(.middle)
+                        Spacer(minLength: 0)
+                    }
+                    .font(.system(size: 12)).frame(height: 24).contentShape(Rectangle())
                 }
+                .buttonStyle(.plain).selectionDisabled()
+                .help(row.path).accessibilityLabel(row.name)
+                .accessibilityValue(expandedFolders.contains(row.id) ? "Expanded" : "Collapsed")
+                .accessibilityIdentifier("folder-\(row.comparison.rawValue)-\(row.path)")
                 .listRowSeparator(.hidden)
+                .listRowInsets(EdgeInsets(top: 0, leading: 10 + indentation + CGFloat(row.depth) * 16, bottom: 0, trailing: 8))
             }
         }
     }
 }
 
-private struct ChangedFileRow: View {
+struct ChangedFileRow: View {
     let change: FileChange
+    let statistics: LineChangeStats?
     var showPath = true
 
     private var statusColor: Color {
@@ -176,6 +342,17 @@ private struct ChangedFileRow: View {
                         .lineLimit(1).truncationMode(.head)
                 }
                 Spacer(minLength: 0)
+            }
+            if let statistics, !statistics.isBinary {
+                HStack(spacing: 5) {
+                    if let estimate = statistics.buildEstimate {
+                        BuildDeltaBadge(estimate: estimate)
+                    } else {
+                        Text("\(statistics.delta > 0 ? "+" : "")\(statistics.delta)")
+                            .foregroundStyle(.secondary)
+                            .help("\(statistics.additions) lines added, \(statistics.deletions) lines removed")
+                    }
+                }.font(.system(size: 11, design: .monospaced)).fixedSize()
             }
             Text(change.status)
                 .font(.system(size: 11, weight: .medium, design: .monospaced))

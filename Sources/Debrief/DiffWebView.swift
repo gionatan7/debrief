@@ -40,8 +40,8 @@ struct DiffWebView: NSViewRepresentable {
         let view = WKWebView(frame: .zero, configuration: configuration)
         view.navigationDelegate = context.coordinator
         view.allowsBackForwardNavigationGestures = false
-        view.underPageBackgroundColor = .textBackgroundColor
         context.coordinator.webView = view
+        context.coordinator.updateSurface(theme: theme, dark: colorScheme == .dark)
         if let url = Bundle.module.url(forResource: "diff", withExtension: "html", subdirectory: "Resources") {
             view.loadFileURL(url, allowingReadAccessTo: url.deletingLastPathComponent())
         } else { onError("The bundled diff renderer is missing. Rebuild the app.") }
@@ -49,6 +49,7 @@ struct DiffWebView: NSViewRepresentable {
     }
 
     func updateNSView(_ view: WKWebView, context: Context) {
+        context.coordinator.updateSurface(theme: theme, dark: colorScheme == .dark)
         context.coordinator.update(document: document, unified: unified, wrap: wrap,
                                    collapseUnchanged: collapseUnchanged, theme: theme, dark: colorScheme == .dark,
                                    preserveContent: preserveContent, hints: hints)
@@ -83,6 +84,12 @@ struct DiffWebView: NSViewRepresentable {
         private let onVisibleBlock: @MainActor (String) -> Void
         private var focusLine: Int?
         private var focusRequest = 0
+        private var surface: Surface?
+        private struct Surface: Encodable, Equatable {
+            let background: String
+            let foreground: String
+            let scheme: String
+        }
         private struct Options: Equatable {
             let unified: Bool
             let wrap: Bool
@@ -97,6 +104,31 @@ struct DiffWebView: NSViewRepresentable {
              onVisibleBlock: @escaping @MainActor (String) -> Void) {
             self.onError = onError; self.onSelectBlock = onSelectBlock
             self.onHoverBlock = onHoverBlock; self.onEndHover = onEndHover; self.onVisibleBlock = onVisibleBlock
+        }
+
+        func updateSurface(theme: ReviewTheme, dark: Bool) {
+            let palette = theme.palette(dark: dark)
+            let value = Surface(background: palette.background, foreground: palette.foreground, scheme: palette.dark ? "dark" : "light")
+            guard value != surface, let webView else { return }
+            webView.underPageBackgroundColor = NSColor(Color(reviewHex: palette.background))
+            do {
+                let encoded = String(decoding: try JSONEncoder().encode(value), as: UTF8.self)
+                let script = """
+                {
+                    const surface = \(encoded);
+                    const root = document.documentElement;
+                    root.style.backgroundColor = surface.background;
+                    root.style.color = surface.foreground;
+                    root.style.colorScheme = surface.scheme;
+                }
+                """
+                // This controller owns one appearance script; replace it so reloads use the current theme.
+                let controller = webView.configuration.userContentController
+                controller.removeAllUserScripts()
+                controller.addUserScript(WKUserScript(source: script, injectionTime: .atDocumentStart, forMainFrameOnly: true))
+                if ready { webView.callAsyncJavaScript(script, arguments: [:], in: nil, in: .page) { _ in } }
+                surface = value
+            } catch { onError(error.localizedDescription) }
         }
 
         func update(document: DiffDocument?, unified: Bool, wrap: Bool, collapseUnchanged: Bool, theme: ReviewTheme, dark: Bool,

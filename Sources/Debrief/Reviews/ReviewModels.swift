@@ -24,6 +24,7 @@ struct ReviewFile: Codable, Identifiable, Equatable, Sendable {
     let modifiedDigest: String?
     let notice: String?
     let blocks: [ReviewBlock]
+    var sourceModifiedDigest: String? = nil
 }
 
 struct ProposedCommit: Codable, Identifiable, Equatable, Sendable {
@@ -49,6 +50,7 @@ struct ReviewSubmission: Codable, Sendable {
     let mutationID: String
     let proposals: [ProposedCommit]
     let explanations: [BlockExplanation]
+    var merge: Bool? = nil
 }
 
 struct ReviewEvidence: Codable, Identifiable, Equatable, Sendable {
@@ -105,6 +107,27 @@ struct ReviewRecord: Codable, Identifiable, Sendable {
     var explanations: [BlockExplanation]
     var evidence: [ReviewEvidence]
     var mutations: [AppliedMutation]
+    var threadID: String? = nil
+    var seriesID: String? = nil
+    var previousReviewID: String? = nil
+
+    var groupID: String { seriesID ?? id }
+
+    func files(in proposalID: String?) -> [ReviewFile] {
+        guard let proposal = proposals.first(where: { $0.id == proposalID }) else { return files }
+        let included = Set(proposal.blockIDs)
+        return files.filter { $0.blocks.contains { included.contains($0.id) } }
+    }
+
+    func lineStatistics(proposalID: String? = nil) -> [String: LineChangeStats] {
+        let included = proposals.first { $0.id == proposalID }.map { Set($0.blockIDs) }
+        return Dictionary(uniqueKeysWithValues: files(in: proposalID).map { file in
+            (file.path, file.blocks.reduce(into: LineChangeStats()) { result, block in
+                guard included == nil || included!.contains(block.id) else { return }
+                result.additions += block.newCount; result.deletions += block.oldCount
+            })
+        })
+    }
 }
 
 struct ProposalState: Codable, Sendable {
@@ -123,7 +146,6 @@ struct ReviewValidation: Codable, Sendable {
     let issues: [String]
     let unexplainedBlockIDs: [String]
     let unassignedBlockIDs: [String]
-    let proposalsMissingScreenshots: [String]
     let proposalStates: [ProposalState]
     let evidenceStatus: [String: String]
 }
