@@ -159,10 +159,11 @@ struct ChangedFilesView: View {
                     .listRowInsets(EdgeInsets(top: 0, leading: 10, bottom: 0, trailing: 8))
                     if store.fileTree {
                         ChangedFileTree(nodes: !disclosure.collapsedSections.contains(section.comparison) && treeRepositoryID == store.selectedRepositoryID ? trees[section.comparison] ?? [] : [],
-                                        statistics: statistics[section.comparison] ?? [:], expandedFolders: $disclosure.expandedFolders)
+                                        statistics: statistics[section.comparison] ?? [:], expandedFolders: $disclosure.expandedFolders,
+                                        repositoryDirectory: store.repository?.directory)
                     } else {
                         ForEach(disclosure.collapsedSections.contains(section.comparison) ? [] : section.changes) { change in
-                            ChangedFileRow(change: change, statistics: statistics[change.comparison]?[change.file.path])
+                            ChangedFileRow(change: change, statistics: statistics[change.comparison]?[change.file.path], repositoryDirectory: store.repository?.directory)
                                 .tag(FileBrowserSelection.change(change.id))
                                 .listRowSeparator(.hidden)
                                 .listRowInsets(EdgeInsets(top: 0, leading: 10, bottom: 0, trailing: 8))
@@ -275,6 +276,7 @@ struct ChangedFileTree: View {
     var reviewID: String? = nil
     var reviewFileIDs: [String: String] = [:]
     var proposalID: String? = nil
+    var repositoryDirectory: String? = nil
     var indentation: CGFloat = 0
 
     var body: some View {
@@ -283,7 +285,7 @@ struct ChangedFileTree: View {
         }) { scoped in
             let row = scoped.item
             if let change = row.change {
-                ChangedFileRow(change: change, statistics: statistics[change.file.path], showPath: false)
+                ChangedFileRow(change: change, statistics: statistics[change.file.path], showPath: false, repositoryDirectory: repositoryDirectory)
                     .tag(reviewID.flatMap { review in reviewFileIDs[change.file.path].map { FileBrowserSelection.review(reviewID: review, fileID: $0, proposalID: proposalID) } } ?? .change(change.id))
                     .listRowSeparator(.hidden)
                     .listRowInsets(EdgeInsets(top: 0, leading: 26 + indentation + CGFloat(row.depth) * 16, bottom: 0, trailing: 8))
@@ -306,6 +308,7 @@ struct ChangedFileTree: View {
                 .help(row.path).accessibilityLabel(row.name)
                 .accessibilityValue(expandedFolders.contains(row.id) ? "Expanded" : "Collapsed")
                 .accessibilityIdentifier("folder-\(row.comparison.rawValue)-\(row.path)")
+                .contextMenu { FileRowContextMenu(path: row.path, repositoryDirectory: repositoryDirectory) }
                 .listRowSeparator(.hidden)
                 .listRowInsets(EdgeInsets(top: 0, leading: 10 + indentation + CGFloat(row.depth) * 16, bottom: 0, trailing: 8))
             }
@@ -317,6 +320,7 @@ struct ChangedFileRow: View {
     let change: FileChange
     let statistics: LineChangeStats?
     var showPath = true
+    var repositoryDirectory: String? = nil
 
     private var statusColor: Color {
         switch change.status {
@@ -359,8 +363,36 @@ struct ChangedFileRow: View {
                 .foregroundStyle(statusColor).frame(width: 12)
         }
         .frame(height: 24)
+        .contentShape(Rectangle())
+        .contextMenu { FileRowContextMenu(path: change.file.path, repositoryDirectory: repositoryDirectory) }
         .accessibilityElement(children: .combine)
         .accessibilityIdentifier("change-\(change.comparison.rawValue)-\(change.file.path)")
+    }
+}
+
+private struct FileRowContextMenu: View {
+    let path: String
+    let repositoryDirectory: String?
+    private var url: URL? { repositoryDirectory.map { URL(fileURLWithPath: $0).appendingPathComponent(path).standardizedFileURL } }
+
+    var body: some View {
+        Button("Show in Finder") {
+            guard var target = url else { return }
+            // Deleted files can still reveal the nearest existing containing folder.
+            while !FileManager.default.fileExists(atPath: target.path), target.path != "/" {
+                target.deleteLastPathComponent()
+            }
+            NSWorkspace.shared.activateFileViewerSelecting([target])
+        }.disabled(url == nil)
+        Divider()
+        Button("Copy filename") { copy((path as NSString).lastPathComponent) }
+        Button("Copy relative path") { copy(path) }
+        Button("Copy full path") { if let url { copy(url.path) } }.disabled(url == nil)
+    }
+
+    private func copy(_ value: String) {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(value, forType: .string)
     }
 }
 

@@ -21,7 +21,7 @@ import DebriefControl
 
     func respond(_ request: ControlRequest) async -> ControlResponse {
         guard request.version == 1 else { return .failure("Unsupported control protocol version.", code: "version_mismatch") }
-        let reads: Set<String> = ["status", "capabilities", "projects.list", "groups.list", "repositories.list", "changes.list", "changes.show", "changes.content", "view.get", "reviews.list", "reviews.files", "reviews.blocks", "reviews.content", "reviews.template", "reviews.proposal", "reviews.evidence", "reviews.patch", "operations.status", "storage.status", "storage.reviews", "context.read"]
+        let reads: Set<String> = ["status", "capabilities", "repositories.list", "groups.list", "worktrees.list", "changes.list", "changes.show", "changes.content", "view.get", "reviews.list", "reviews.files", "reviews.blocks", "reviews.content", "reviews.template", "reviews.proposal", "reviews.evidence", "reviews.patch", "operations.status", "storage.status", "storage.reviews", "context.read"]
         let mutation = !reads.contains(request.operation)
         if mutation && mutating { return .failure("Another control action is in progress. Inspect status and retry.", code: "busy") }
         if mutation { mutating = true }
@@ -54,21 +54,24 @@ import DebriefControl
         case "status":
             return .object(["protocolVersion": .number(1), "processID": .number(Double(ProcessInfo.processInfo.processIdentifier)),
                             "appPath": .string(Bundle.main.bundleURL.path), "ready": .bool(store.ready), "busy": .bool(mutating),
-                            "projectID": store.selectedProjectID.map(JSONValue.string) ?? .null,
-                            "repositoryID": store.selectedRepositoryID.map(JSONValue.string) ?? .null,
+                            "repositoryID": store.selectedCatalogRepository.map { .string($0.id) } ?? .null,
+                            "worktreeID": store.selectedRepositoryID.map(JSONValue.string) ?? .null,
                             "reviewID": (store.activeReview?.id).map(JSONValue.string) ?? .null,
                             "view": try viewState(), "controlError": store.controlError.map(JSONValue.string) ?? .null])
         case "capabilities":
             return .object(["protocolVersion": .number(1), "reviewSchemaVersion": .number(1),
-                            "features": .array(["projects", "repositories", "changes", "view", "navigation", "review-capture", "commit-proposals", "what-why", "screenshots", "review-lifecycle", "progressive-reviews", "optional-ui-screenshots", "block-summaries", "revision-conflicts", "idempotency", "patch-replay", "pagination", "storage-retention", "purge-preview", "context-prompts"].map(JSONValue.string)),
+                            "features": .array(["repositories", "worktrees", "changes", "view", "navigation", "review-capture", "commit-proposals", "what-why", "screenshots", "review-lifecycle", "progressive-reviews", "optional-ui-screenshots", "block-summaries", "revision-conflicts", "idempotency", "patch-replay", "pagination", "storage-retention", "purge-preview", "context-prompts"].map(JSONValue.string)),
                             "limits": .object(["messageBytes": .number(Double(LocalControl.maximumMessage)), "captureFiles": .number(512), "captureTextBytes": .number(67_108_864), "screenshotPixels": .number(16_777_216)])])
-        case "projects.list": return try .encode(store.projects)
-        case "projects.import":
-            let projects = try JSONDecoder().decode([WorkspaceProject].self, from: input(request))
-            try store.importProjects(projects)
-            await store.selectProject(store.selectedProjectID)
-            return try .encode(store.projects)
-        case "projects.organize":
+        case "repositories.list":
+            await store.refreshRepositoryCatalog()
+            return try page(store.organizedRepositoryCatalog(all: true), args: args)
+        case "repositories.import":
+            struct Location: Decodable { let directory: String }
+            let locations = try JSONDecoder().decode([Location].self, from: input(request))
+            try store.importProjects(locations.map { WorkspaceProject(id: $0.directory, name: URL(fileURLWithPath: $0.directory).lastPathComponent, directory: $0.directory) })
+            await store.refreshRepositoryCatalog(force: true)
+            return try page(store.organizedRepositoryCatalog(all: true), args: args)
+        case "repositories.organize":
             if let sorting = args["sort"] {
                 guard ["manual", "name", "recent"].contains(sorting) else { throw ControlError("Sort must be manual, name, or recent.") }
                 store.setProjectSorting(sorting)
@@ -79,20 +82,20 @@ import DebriefControl
             }
             if store.projectOrganization.sorting == "recent" { await store.refreshProjectActivity() }
             return try .encode(store.projectOrganization)
-        case "projects.update":
-            let id = try required("project")
-            guard let project = store.projects.first(where: { $0.id == id }) else { throw ControlError("Project not found.") }
-            guard args["name"] != nil || args["directory"] != nil else { throw ControlError("Provide --name or --directory.") }
-            try await store.updateProject(id, name: args["name"] ?? project.name, directory: args["directory"] ?? project.directory)
-            return try .encode(store.projects.first(where: { $0.id == id }))
-        case "projects.remove":
-            try await store.removeProject(required("project"))
-            return try .encode(store.projects)
-        case "projects.group":
-            guard let project = store.projects.first(where: { $0.id == args["project"] }) else { throw ControlError("Project not found.") }
+        case "repositories.update":
+            let id = try required("repository")
+            guard let entry = store.repositoryCatalog.first(where: { $0.id == id }) else { throw ControlError("Repository not found.") }
+            try await store.updateProject(entry.registrationID, name: entry.name, directory: required("directory"))
+            await store.refreshRepositoryCatalog(force: true)
+            return try page(store.organizedRepositoryCatalog(all: true), args: args)
+        case "repositories.remove":
+            try await store.removeCatalogRepository(required("repository"))
+            return try page(store.organizedRepositoryCatalog(all: true), args: args)
+        case "repositories.group":
+            guard let entry = store.repositoryCatalog.first(where: { $0.id == args["repository"] }) else { throw ControlError("Repository not found.") }
             let group = try required("group")
             guard group == "none" || store.projectOrganization.groups.contains(where: { $0.id == group }) else { throw ControlError("Group not found.") }
-            store.assignProject(project.directory, groupID: group == "none" ? nil : group)
+            store.assignProject(entry.directory, groupID: group == "none" ? nil : group)
             return try .encode(store.projectOrganization)
         case "groups.list": return try .encode(store.projectOrganization.groups)
         case "groups.add", "groups.rename":
@@ -108,27 +111,22 @@ import DebriefControl
             guard store.projectOrganization.groups.contains(where: { $0.id == id }) else { throw ControlError("Group not found.") }
             store.removeProjectGroup(id)
             return try .encode(store.projectOrganization.groups)
-        case "projects.reload":
-            await store.loadProjects(); await store.selectProject(store.selectedProjectID)
-            return try .encode(store.projects)
-        case "projects.open":
+        case "repositories.reload":
+            await store.loadProjects()
+            return try page(store.organizedRepositoryCatalog(all: true), args: args)
+        case "repositories.open":
             try await store.openPath(required("directory"))
             return try viewState()
-        case "projects.select":
-            let id = try required("project")
-            guard store.projects.contains(where: { $0.id == id }) else { throw ControlError("Project ID not found. Read projects list.") }
-            await store.selectProject(id); return try viewState()
-        case "repositories.list":
-            var repositories = store.repositories
-            if let id = args["project"], id != store.selectedProjectID {
-                guard let project = store.projects.first(where: { $0.id == id }) else { throw ControlError("Project not found.") }
-                repositories = try await ProjectDiscovery.repositories(in: project)
-            }
-            return try page(repositories.map(RepositoryInfo.init), args: args)
         case "repositories.select":
-            let id = try required("repository")
-            guard store.repositories.contains(where: { $0.id == id }) else { throw ControlError("Repository not found. Read repositories list.") }
-            await store.selectRepository(id); return try viewState()
+            try await store.selectCatalogRepository(required("repository"))
+            return try viewState()
+        case "worktrees.list":
+            await store.refreshRepositoryCatalog(force: true)
+            guard let entry = store.repositoryCatalog.first(where: { $0.id == (args["repository"] ?? store.selectedCatalogRepository?.id) }) else { throw ControlError("Repository not found. Read repositories list.") }
+            return try page(entry.worktrees, args: args)
+        case "worktrees.select":
+            try await store.selectWorktree(required("worktree"))
+            return try viewState()
         case "changes.list":
             let repository = try await selectedRepository(args["repository"])
             let scope = try comparison(store.comparison)
@@ -141,8 +139,12 @@ import DebriefControl
             let scope = try comparison(.unstaged)
             guard scope != .combined else { throw ControlError("Select a staged, unstaged, or baseline row from changes list.") }
             if let id = args["repository"] {
-                _ = try await selectedRepository(id)
-                await store.selectRepository(id)
+                let repository = try await selectedRepository(id)
+                if store.selectedRepositoryID != repository.id {
+                    if store.repositoryCatalog.contains(where: { $0.worktrees.contains { $0.id == repository.id } }) {
+                        try await store.selectWorktree(repository.id)
+                    } else { try await store.openPath(repository.id) }
+                }
             }
             if store.comparison != scope || args["baseline"] != nil { await store.selectComparison(scope, baseline: args["baseline"]) }
             guard let change = store.changeSections.flatMap(\.changes).first(where: { $0.file.path == path && $0.comparison == scope }) else { throw ControlError("Change not found. Read changes list and preserve its comparison.") }
@@ -186,7 +188,7 @@ import DebriefControl
             return try viewState()
         case "navigate.next", "navigate.previous":
             store.navigate(request.operation == "navigate.next" ? 1 : -1); return try viewState()
-        case "navigate.projects": store.showProjects(); return try viewState()
+        case "navigate.repositories": store.showProjects(); return try viewState()
         case "refresh": await store.refresh(); await store.reloadReviews(); return try viewState()
         case "reveal": store.revealFile(); return .object(["requested": .bool(true)])
         case "quit":
@@ -362,7 +364,7 @@ import DebriefControl
         if let id, (id as NSString).isAbsolutePath, let root = try await GitService.root(at: id) {
             return try await GitService.status(Repository(name: (root as NSString).lastPathComponent, directory: root))
         }
-        throw ControlError("Provide a repository ID from the project catalog or an absolute Git repository path.")
+        throw ControlError("Provide an absolute worktree path or an ID from worktrees list.")
     }
     private func viewState() throws -> JSONValue {
         .object(["theme": .string(store.theme.rawValue), "layout": .string(store.unified ? "unified" : "split"),
@@ -377,12 +379,15 @@ import DebriefControl
                  "reviewFileID": store.selectedReviewFileID.map(JSONValue.string) ?? .null,
                  "reviewBlockID": store.selectedReviewBlockID.map(JSONValue.string) ?? .null,
                  "reviewTab": .string(store.reviewTab), "commentsExpanded": .bool(store.reviewCommentsExpanded),
-                 "projectsVisible": .bool(store.browsingProjects),
+                 "repositoriesVisible": .bool(store.browsingProjects),
+                 "repositoryID": store.selectedCatalogRepository.map { .string($0.id) } ?? .null,
+                 "worktreeID": store.selectedRepositoryID.map(JSONValue.string) ?? .null,
                  "browse": .string(store.reviewMode ? "reviews" : "changes"), "selectedPath": (store.selectedFile?.path).map(JSONValue.string) ?? .null])
     }
     private func reviewHeader(_ record: ReviewRecord) throws -> JSONValue {
         .object(["summary": try .encode(store.reviewSummaries.first { $0.id == record.id } ?? ReviewSummary(record)), "id": .string(record.id), "revision": .number(Double(record.revision)),
-                 "fingerprint": .string(record.fingerprint), "repositoryID": .string(record.repository),
+                 "fingerprint": .string(record.fingerprint), "worktreeID": .string(record.repository),
+                 "repositoryID": store.repositoryCatalog.first(where: { $0.worktrees.contains { $0.id == record.repository } }).map { .string($0.id) } ?? .null,
                  "proposals": .array(record.proposals.map { .object(["id": .string($0.id), "title": .string(String($0.title.prefix(512))), "blockCount": .number(Double($0.blockIDs.count))]) })])
     }
     private func retentionState(_ policy: RetentionPolicy, cleanup: JSONValue = .null) -> JSONValue {
@@ -429,14 +434,6 @@ import DebriefControl
     }
 }
 
-private struct RepositoryInfo: Encodable {
-    let id: String
-    let name: String
-    let directory: String
-    let branch: String
-    let changeCount: Int
-    init(_ repository: Repository) { id = repository.id; name = repository.name; directory = repository.directory; branch = repository.branch; changeCount = repository.changes.count }
-}
 private struct ChangeInfo: Encodable {
     let path: String
     let oldPath: String?

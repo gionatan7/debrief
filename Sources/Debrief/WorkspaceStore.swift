@@ -6,6 +6,12 @@ import DebriefControl
 @MainActor @Observable
 final class WorkspaceStore {
     var projects: [WorkspaceProject] = []
+    var repositoryCatalog: [RepositoryCatalogEntry] = []
+    var selectedWorktrees: [String: String] = [:]
+    @ObservationIgnored var repositoryCatalogTask: Task<Void, Never>?
+    @ObservationIgnored var repositoryCatalogSources: [WorkspaceProject] = []
+    @ObservationIgnored var repositoryCatalogLoaded: Date?
+    @ObservationIgnored private var projectLoadRequest = UUID()
     var projectOrganization = ProjectOrganization()
     var projectActivityDates: [String: Date] = [:]
     var isLoadingProjectActivity = false
@@ -119,14 +125,14 @@ final class WorkspaceStore {
     @ObservationIgnored var maintenanceTask: Task<Void, Never>?
     @ObservationIgnored let reviewLibrary: ReviewLibrary
     @ObservationIgnored private let dataDirectory: URL
-    @ObservationIgnored private var preferredProjectDirectory: String?
+    @ObservationIgnored var preferredProjectDirectory: String?
     @ObservationIgnored private var booting = false
 
     @ObservationIgnored private var watcher: RepositoryWatcher?
     @ObservationIgnored private var refreshTask: Task<Void, Never>?
     @ObservationIgnored private var refreshing = false
     @ObservationIgnored private var pendingRefresh = false
-    @ObservationIgnored private var manualProjects: [WorkspaceProject] = []
+    @ObservationIgnored var manualProjects: [WorkspaceProject] = []
     @ObservationIgnored private let initialDirectory: String?
     private(set) var changeSections: [ChangeSection] = []
     private(set) var visibleFiles: [ChangedFile] = []
@@ -163,15 +169,16 @@ final class WorkspaceStore {
         if let data = try? Data(contentsOf: dataDirectory.appendingPathComponent("preferences.json")),
            let preferences = try? JSONDecoder().decode(Preferences.self, from: data) {
             theme = ReviewTheme(rawValue: preferences.theme) ?? .cobalt2
-            manualProjects = preferences.projects
-            projects = preferences.projects
-            preferredProjectDirectory = preferences.projectDirectory
+            manualProjects = preferences.repositories ?? preferences.projects ?? []
+            projects = manualProjects
+            preferredProjectDirectory = preferences.repositoryDirectory ?? preferences.projectDirectory
+            selectedWorktrees = preferences.selectedWorktrees ?? [:]
             projectOrganization = preferences.organization ?? ProjectOrganization()
             excludeTestFilesFromLineCounts = preferences.excludeTestFilesFromLineCounts ?? true
             buildMode = preferences.buildMode ?? false
         }
         let arguments = ProcessInfo.processInfo.arguments
-        if let flag = arguments.firstIndex(of: "--workspace"), arguments.indices.contains(flag + 1) {
+        if let flag = arguments.firstIndex(of: "--repository"), arguments.indices.contains(flag + 1) {
             initialDirectory = arguments[flag + 1]
         } else { initialDirectory = nil }
     }
@@ -288,14 +295,10 @@ final class WorkspaceStore {
     /// Reloads Debrief's own project catalog; no external app is consulted.
     func loadProjects() async {
         guard !Task.isCancelled else { return }
-        projects = manualProjects
-        projectError = nil
         if let initialDirectory, !projects.contains(where: { $0.directory == initialDirectory }) {
             appendFolder(URL(fileURLWithPath: initialDirectory))
         }
-        if selectedProjectID == nil {
-            selectedProjectID = projects.first(where: { $0.directory == initialDirectory })?.id ?? projects.first(where: { $0.directory == preferredProjectDirectory })?.id ?? projects.first?.id
-        }
+        await refreshRepositoryCatalog(force: true)
     }
 
     func openFolder() {
@@ -325,7 +328,7 @@ final class WorkspaceStore {
     /// Imports a saved local catalog atomically, retaining existing local names and groups.
     func importProjects(_ incoming: [WorkspaceProject]) throws {
         guard incoming.count <= 10000, incoming.allSatisfy({ !$0.id.isEmpty && $0.id.utf8.count <= 4096 && !$0.name.isEmpty && $0.name.utf8.count <= 512 && $0.directory.hasPrefix("/") }) else {
-            throw ControlError("Use a project list with names, unique IDs, and absolute folder paths.")
+            throw ControlError("Use repository locations with unique IDs and absolute paths.")
         }
         var byPath = Dictionary(uniqueKeysWithValues: manualProjects.map { ($0.directory, $0) })
         var order = manualProjects.map(\.directory)
@@ -337,7 +340,7 @@ final class WorkspaceStore {
             }
         }
         let merged = order.compactMap { byPath[$0] }
-        guard Set(merged.map(\.id)).count == merged.count else { throw ControlError("Project IDs must identify unique folders.") }
+        guard Set(merged.map(\.id)).count == merged.count else { throw ControlError("Repository registrations must have unique IDs.") }
         if projects != merged { invalidateProjectActivity() }
         manualProjects = merged; projects = merged
         if projectOrganization.order.isEmpty { projectOrganization.order = merged.map(\.directory) }
@@ -347,14 +350,15 @@ final class WorkspaceStore {
     }
 
     func updateProject(_ id: String, name: String, directory: String) async throws {
-        guard let old = projects.first(where: { $0.id == id }) else { throw ControlError("Project not found.") }
+        guard let old = projects.first(where: { $0.id == id }) else { throw ControlError("Repository not found.") }
         let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !name.isEmpty, name.utf8.count <= 512 else { throw ControlError("Use a project name of 1–512 bytes.") }
+        guard !name.isEmpty, name.utf8.count <= 512 else { throw ControlError("Repository names must contain 1–512 bytes.") }
         guard directory.hasPrefix("/"), (try? URL(fileURLWithPath: directory).resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true else {
             throw ControlError("Choose an existing absolute folder path.")
         }
         let path = URL(fileURLWithPath: directory).resolvingSymlinksInPath().path
-        guard !projects.contains(where: { $0.id != id && $0.directory == path }) else { throw ControlError("That folder is already registered as a project.") }
+        guard try await GitService.root(at: path) == path else { throw ControlError("Choose a Git repository or worktree root.") }
+        guard !projects.contains(where: { $0.id != id && $0.directory == path }) else { throw ControlError("That repository is already registered.") }
         let updated = WorkspaceProject(id: id, name: name, directory: path)
         manualProjects = manualProjects.map { $0.id == id ? updated : $0 }
         projects = manualProjects
@@ -365,7 +369,8 @@ final class WorkspaceStore {
             invalidateProjectActivity()
             if selectedProjectID == id {
                 let browsing = browsingProjects
-                await selectProject(id)
+                await refreshRepositoryCatalog(force: true)
+                await selectProject(selectedProjectID)
                 browsingProjects = browsing
             }
         }
@@ -376,7 +381,7 @@ final class WorkspaceStore {
 
     /// Unregisters a project; repository files and saved review material are never deleted.
     func removeProject(_ id: String) async throws {
-        guard let removed = projects.first(where: { $0.id == id }) else { throw ControlError("Project not found.") }
+        guard let removed = projects.first(where: { $0.id == id }) else { throw ControlError("Repository not found.") }
         manualProjects.removeAll { $0.id == id }
         projects = manualProjects
         projectOrganization.assignments.removeValue(forKey: removed.directory)
@@ -421,7 +426,20 @@ final class WorkspaceStore {
         guard path.hasPrefix("/"), (try? URL(fileURLWithPath: path).resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true else {
             throw ControlError("Choose an existing absolute directory.")
         }
+        let resolved = URL(fileURLWithPath: path).resolvingSymlinksInPath().path
+        if let entry = repositoryCatalog.first(where: { $0.worktrees.contains { $0.directory == resolved } }) {
+            selectedWorktrees[entry.id] = resolved
+            await selectProject(entry.registrationID)
+            return
+        }
+        let candidates = try await ProjectDiscovery.repositories(in: WorkspaceProject(id: path, name: URL(fileURLWithPath: path).lastPathComponent, directory: path))
+        guard !candidates.isEmpty else { throw ControlError("No Git repositories found at this location.") }
         appendFolder(URL(fileURLWithPath: path))
+        await refreshRepositoryCatalog(force: true)
+        if let target = candidates.first?.directory, let entry = repositoryCatalog.first(where: { $0.worktrees.contains { $0.directory == target } }) {
+            selectedWorktrees[entry.id] = target
+            selectedProjectID = entry.registrationID
+        }
         await selectProject(selectedProjectID)
     }
 
@@ -595,7 +613,7 @@ final class WorkspaceStore {
                 if repositories.contains(where: { $0.id == record.repository }) { await selectRepository(record.repository, activateReview: false) }
                 else { try await openPath(record.repository) }
             } catch {
-                sourceError = "Source workspace unavailable. Captured files are still available."
+                sourceError = "Source worktree unavailable. Captured files are still available."
                 if !repositories.contains(where: { $0.id == record.repository }) {
                     repositories.append(Repository(name: record.repositoryName, directory: record.repository, error: sourceError))
                 }
@@ -767,6 +785,8 @@ final class WorkspaceStore {
 
     /// Switches workspace, releasing its old watcher before discovering linked repositories.
     func openProject() async {
+        let request = UUID()
+        projectLoadRequest = request
         watcher = nil
         refreshTask?.cancel()
         repositories = []
@@ -776,13 +796,16 @@ final class WorkspaceStore {
         document = nil
         filter = ""
         guard let project else { return }
+        let entry = repositoryCatalog.first { $0.registrationID == project.id }
+        let remembered = entry.flatMap { selectedWorktrees[$0.id] }
+        let requestedDirectory = entry?.worktrees.first(where: { $0.directory == remembered })?.directory ?? project.directory
         isLoadingRepositories = true
         defer { isLoadingRepositories = false }
         do {
-            let discovered = try await ProjectDiscovery.repositories(in: project)
+            let discovered = [Repository(name: entry?.name ?? project.name, directory: requestedDirectory)]
             let summaries = try await summaries(for: discovered)
             try Task.checkCancellation()
-            guard selectedProjectID == project.id else { return }
+            guard selectedProjectID == project.id, projectLoadRequest == request else { return }
             repositories = summaries
             selectedRepositoryID = summaries.first(where: { !$0.changes.isEmpty })?.id ?? summaries.first?.id
             projectError = nil
@@ -959,8 +982,11 @@ final class WorkspaceStore {
 
     private struct Preferences: Codable {
         let theme: String
-        let projects: [WorkspaceProject]
-        let projectDirectory: String?
+        var repositories: [WorkspaceProject]? = nil
+        var repositoryDirectory: String? = nil
+        var selectedWorktrees: [String: String]? = nil
+        var projects: [WorkspaceProject]? = nil
+        var projectDirectory: String? = nil
         var organization: ProjectOrganization? = nil
         var excludeTestFilesFromLineCounts: Bool? = nil
         var buildMode: Bool? = nil
@@ -969,7 +995,7 @@ final class WorkspaceStore {
     func savePreferences() {
         do {
             try ControlPaths.preparePrivateDirectory(dataDirectory)
-            let data = try JSONEncoder().encode(Preferences(theme: theme.rawValue, projects: manualProjects, projectDirectory: preferredProjectDirectory, organization: projectOrganization,
+            let data = try JSONEncoder().encode(Preferences(theme: theme.rawValue, repositories: manualProjects, repositoryDirectory: preferredProjectDirectory, selectedWorktrees: selectedWorktrees, organization: projectOrganization,
                                                            excludeTestFilesFromLineCounts: excludeTestFilesFromLineCounts, buildMode: buildMode))
             let destination = dataDirectory.appendingPathComponent("preferences.json")
             let pending = dataDirectory.appendingPathComponent("Pending-preferences-" + UUID().uuidString)

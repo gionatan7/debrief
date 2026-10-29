@@ -56,8 +56,17 @@ enum GitService {
     static func status(_ repository: Repository) async throws -> Repository {
         let data = try await checked(repository.directory, ["status", "--porcelain=v2", "--branch", "--untracked-files=all", "-z"])
         var result = GitParsing.status(data, repository: repository)
-        let directory = try await checked(repository.directory, ["rev-parse", "--absolute-git-dir"])
-        result.gitDirectory = String(decoding: directory, as: UTF8.self).trimmingCharacters(in: .newlines)
+        let metadata = try await checked(repository.directory, ["rev-parse", "--path-format=absolute", "--absolute-git-dir", "--git-common-dir"])
+        let paths = String(decoding: metadata, as: UTF8.self).trimmingCharacters(in: .newlines).split(separator: "\n", maxSplits: 1).map(String.init)
+        guard paths.count == 2 else { throw RepositoryError(message: "Git repository metadata is unavailable.") }
+        result.gitDirectory = paths[0]
+        let common = URL(fileURLWithPath: paths[1])
+        // Linked checkouts share their repository's name, independently of the worktree folder.
+        if common.lastPathComponent == ".git" { result.name = common.deletingLastPathComponent().lastPathComponent }
+        else if common.pathExtension == "git" { result.name = common.deletingPathExtension().lastPathComponent }
+        else if paths[0] != paths[1] {
+            result.name = try await catalogEntry(at: repository.directory).name
+        } else { result.name = URL(fileURLWithPath: repository.directory).lastPathComponent }
         return result
     }
 

@@ -132,7 +132,7 @@ struct BuildDeltaBadge: View {
     let estimate: BuildLineEstimate
     var body: some View {
         Text(estimate.label)
-            .foregroundStyle(estimate.isPending || estimate.isUnavailable || estimate.delta == 0 ? Color.secondary : estimate.delta > 0 ? .green : .red)
+            .foregroundStyle((estimate.isPending || estimate.isUnavailable) && !estimate.isPartial || estimate.delta == 0 ? Color.secondary : estimate.delta > 0 ? .green : .red)
             .help(estimate.accessibilityLabel)
             .accessibilityLabel(estimate.accessibilityLabel)
     }

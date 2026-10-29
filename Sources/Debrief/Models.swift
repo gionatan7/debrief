@@ -5,11 +5,36 @@ struct WorkspaceProject: Codable, Hashable, Identifiable, Sendable {
     let id: String
     let name: String
     let directory: String
+    var commonDirectory: String? = nil
+}
+
+enum DirectoryNames {
+    /// Adds only enough parent components to distinguish repeated directory names.
+    static func labels(for directories: [String]) -> [String: String] {
+        let components = Dictionary(uniqueKeysWithValues: Set(directories).map {
+            ($0, URL(fileURLWithPath: $0).standardized.pathComponents.filter { $0 != "/" })
+        })
+        var depths = components.mapValues { _ in 1 }
+        while true {
+            let labels = Dictionary(uniqueKeysWithValues: components.map { path, parts in
+                (path, parts.isEmpty ? "/" : parts.suffix(depths[path] ?? 1).joined(separator: "/"))
+            })
+            let collisions = Dictionary(grouping: components.keys, by: { labels[$0]!.lowercased() }).values.filter { $0.count > 1 }
+            var advanced = false
+            for paths in collisions {
+                for path in paths where depths[path, default: 1] < components[path]!.count {
+                    depths[path, default: 1] += 1
+                    advanced = true
+                }
+            }
+            if !advanced { return labels }
+        }
+    }
 }
 
 struct Repository: Equatable, Identifiable, Sendable {
     var id: String { directory }
-    let name: String
+    var name: String
     let directory: String
     var gitDirectory: String = ""
     var branch = ""
@@ -196,13 +221,15 @@ struct BuildLineEstimate: Equatable, Encodable, Sendable {
     var delta = 0
     var isPending = false
     var isUnavailable = false
+    var isPartial = false
 
     var label: String {
-        if isPending { return "~…" }
-        if isUnavailable { return "~ N/A" }
+        if isPending && !isPartial { return "~…" }
+        if isUnavailable && !isPartial { return "~ N/A" }
         return "~\(abs(delta))"
     }
     var accessibilityLabel: String {
+        if isPartial { return "Partial estimated build NLOC: \(abs(delta)) lines \(delta < 0 ? "removed" : "added") net. Excludes files that are pending or unavailable." }
         if isPending { return "Calculating build NLOC estimate" }
         if isUnavailable { return "Build NLOC estimate unavailable" }
         return "Estimated build NLOC: \(abs(delta)) lines \(delta < 0 ? "removed" : "added") net"
@@ -231,13 +258,15 @@ struct LineChangeStats: Equatable, Encodable, Sendable {
     }
 
     static func total<S: Sequence>(_ values: S) -> LineChangeStats where S.Element == LineChangeStats {
-        values.reduce(into: LineChangeStats()) { result, value in
+        var hasKnownBuildDelta = false
+        var total = values.reduce(into: LineChangeStats()) { result, value in
             result.additions += value.additions
             result.deletions += value.deletions
             result.isApproximate = result.isApproximate || value.isApproximate
             result.isPending = result.isPending || value.isPending
             result.isUnavailable = result.isUnavailable || value.isUnavailable
             if let estimate = value.buildEstimate {
+                hasKnownBuildDelta = hasKnownBuildDelta || estimate.isPartial || (!estimate.isPending && !estimate.isUnavailable)
                 var combined = result.buildEstimate ?? BuildLineEstimate()
                 combined.delta += estimate.delta
                 combined.isPending = combined.isPending || estimate.isPending
@@ -245,6 +274,11 @@ struct LineChangeStats: Equatable, Encodable, Sendable {
                 result.buildEstimate = combined
             }
         }
+        if var estimate = total.buildEstimate {
+            estimate.isPartial = hasKnownBuildDelta && (estimate.isPending || estimate.isUnavailable)
+            total.buildEstimate = estimate
+        }
+        return total
     }
 }
 

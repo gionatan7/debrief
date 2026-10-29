@@ -21,11 +21,11 @@ struct DebriefApp: App {
         .windowToolbarStyle(.unified)
         .commands {
             CommandGroup(replacing: .newItem) {
-                Button("Browse Projects") { store.showProjects() }
+                Button("Browse Repositories") { store.showProjects() }
                     .keyboardShortcut("p", modifiers: [.command, .shift])
-                Button("Open Folder…") { store.openFolder() }
+                Button("Open Repository…") { store.openFolder() }
                     .keyboardShortcut("o")
-                Button("Reload Projects") { Task { await store.loadProjects(); await store.selectProject(store.selectedProjectID) } }
+                Button("Reload Repositories") { Task { await store.loadProjects(); await store.selectProject(store.selectedProjectID) } }
                     .keyboardShortcut("r", modifiers: [.command, .shift])
             }
             CommandMenu("Review") {

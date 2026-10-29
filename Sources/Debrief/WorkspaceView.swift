@@ -9,15 +9,9 @@ struct WorkspaceView: View {
     var body: some View {
         let palette = store.theme.palette(dark: colorScheme == .dark)
         NavigationSplitView(columnVisibility: $columnVisibility) {
-            RepositorySidebar(store: store)
-                .navigationSplitViewColumnWidth(min: 210, ideal: 245, max: 360)
+            WorkspaceSidebar(store: store)
+                .navigationSplitViewColumnWidth(min: 300, ideal: 420, max: 700)
                 .background(Color(reviewHex: palette.sidebar), ignoresSafeAreaEdges: .top)
-                .modifier(WorkspaceToolbarBackground(color: Color(reviewHex: palette.panel)))
-        } content: {
-            ChangedFilesView(store: store)
-                .disabled(store.pendingRepositoryID != nil)
-                .navigationSplitViewColumnWidth(min: 260, ideal: 340, max: 540)
-                .background(Color(reviewHex: palette.panel), ignoresSafeAreaEdges: .top)
                 .modifier(WorkspaceToolbarBackground(color: Color(reviewHex: palette.panel)))
         } detail: {
             VStack(spacing: 0) {
@@ -52,8 +46,8 @@ struct WorkspaceView: View {
             .modifier(WorkspaceToolbarBackground(color: Color(reviewHex: palette.panel)))
         }
         .navigationSplitViewStyle(.balanced)
-        .navigationTitle(store.project?.name ?? "Debrief")
-        .modifier(ProjectTitleVisibility())
+        .navigationTitle(store.repositoryTitle)
+        .modifier(RepositoryTitleVisibility())
         .environment(\.reviewPalette, palette)
         .preferredColorScheme(store.theme.colorScheme)
         .foregroundStyle(Color(reviewHex: palette.foreground))
@@ -61,18 +55,16 @@ struct WorkspaceView: View {
         .toolbar {
             ToolbarItem(placement: .navigation) {
                 Menu {
-                    Picker("Project", selection: Binding(get: { store.selectedProjectID }, set: { value in
-                        Task { await store.selectProject(value, preserveReviewMode: true) }
-                    })) {
-                        ForEach(store.organizedProjects(all: true)) { project in Text(project.name).tag(Optional(project.id)) }
-                    }.pickerStyle(.inline)
+                    ForEach(store.organizedRepositoryCatalog(all: true)) { entry in
+                        Button(entry.name) { Task { try? await store.selectCatalogRepository(entry.id) } }
+                    }
                     Divider()
-                    Button("All projects") { columnVisibility = .all; store.showProjects() }
+                    Button("All repositories") { columnVisibility = .all; store.showProjects() }
                 } label: {
-                    Text(store.project?.name ?? "Projects").font(.headline).lineLimit(1)
+                    Text(store.repositoryTitle).font(.headline).lineLimit(1)
                 }
                 .menuStyle(.borderlessButton).frame(maxWidth: 250)
-                .accessibilityLabel("Switch project")
+                .accessibilityLabel("Switch repository")
             }
         }
         .task { await store.startup() }
@@ -95,7 +87,7 @@ private struct WorkspaceToolbarBackground: ViewModifier {
     }
 }
 
-private struct ProjectTitleVisibility: ViewModifier {
+private struct RepositoryTitleVisibility: ViewModifier {
     func body(content: Content) -> some View {
         if #available(macOS 15, *) { content.toolbar(removing: .title) }
         else { content }
@@ -136,108 +128,60 @@ private struct BrowseModeControl: View {
     }
 }
 
-private struct RepositorySidebar: View {
+private struct WorkspaceSidebar: View {
     @Bindable var store: WorkspaceStore
     @Environment(\.reviewPalette) private var palette
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack {
-                Text(store.browsingProjects ? "Projects" : store.project?.name ?? "Projects")
-                    .font(.system(size: 13, weight: .semibold)).lineLimit(1)
+            HStack(spacing: 8) {
+                if !store.browsingProjects {
+                    Button { store.showProjects() } label: {
+                        Image(systemName: "arrow.left").frame(width: 20, height: 24)
+                    }
+                    .buttonStyle(.borderless).help("Back to Repositories")
+                    .accessibilityLabel("Back to Repositories")
+                    .accessibilityIdentifier("back-to-repositories")
+                }
+                Text(store.browsingProjects ? "Repositories" : store.repositoryTitle)
+                    .font(.system(size: 13, weight: .semibold)).lineLimit(1).truncationMode(.tail)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                Button { store.openFolder() } label: { Image(systemName: "folder.badge.plus") }
-                    .buttonStyle(.borderless)
-                    .help("Open a folder (⌘O)")
-                    .accessibilityLabel("Open Folder")
-            }
-            // The picker's bezel lines up with the row selection; text and icons share a 17 pt edge.
-            .padding(.horizontal, 10).frame(height: 46)
-            Divider()
-            if store.browsingProjects {
-                ProjectBrowser(store: store)
-            } else {
-            Button { store.showProjects() } label: {
-                Label("Projects", systemImage: "arrow.up")
-                    .font(.system(size: 13)).frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 17).frame(height: 38).contentShape(Rectangle())
-            }
-            .buttonStyle(.plain).accessibilityLabel("Up to Projects")
-            Divider()
-            List(selection: Binding(get: { store.pendingRepositoryID ?? store.selectedRepositoryID }, set: { value in
-                if let value { Task { await store.selectRepository(value) } }
-            })) {
-                ForEach(store.repositories) { repository in
-                    RepositoryRow(repository: repository)
-                        .tag(repository.id)
-                        .help(repository.error ?? repository.directory)
-                        .contextMenu {
-                            Button("Reveal in Finder") {
-                                NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: repository.directory)
-                            }
-                            Button("Copy Path") {
-                                NSPasteboard.general.clearContents()
-                                NSPasteboard.general.setString(repository.directory, forType: .string)
+                if !store.browsingProjects, let entry = store.selectedCatalogRepository {
+                    if entry.worktrees.count > 1 {
+                        let labels = DirectoryNames.labels(for: entry.worktrees.map(\.directory))
+                        Picker("Worktree", selection: Binding(get: { store.selectedRepositoryID ?? store.selectedWorktrees[entry.id] ?? entry.directory }, set: { value in
+                            Task { do { try await store.selectWorktree(value) } catch { store.projectError = error.localizedDescription } }
+                        })) {
+                            ForEach(entry.worktrees) { tree in
+                                Text("\(labels[tree.directory] ?? tree.directory) · \(tree.branch.isEmpty ? "detached" : tree.branch)").tag(tree.id)
                             }
                         }
+                        .labelsHidden().pickerStyle(.menu).frame(maxWidth: 220)
+                        .accessibilityLabel("Switch worktree").accessibilityIdentifier("switch-worktree")
+                        .disabled(store.isLoadingRepositories)
+                    } else if let branch = store.repository?.branch, !branch.isEmpty {
+                        Text(branch).font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1)
+                    }
                 }
+                Button { store.openFolder() } label: { Image(systemName: "folder.badge.plus") }
+                    .buttonStyle(.borderless)
+                    .help("Open repositories (⌘O)")
+                    .accessibilityLabel("Open Repository")
             }
-            .listStyle(.sidebar)
-            .scrollContentBackground(.hidden)
-            .scrollIndicators(.visible)
-            .overlay {
-                if store.isLoadingRepositories || store.isLoadingProjects {
-                    ProgressView().controlSize(.small)
-                } else if store.repositories.isEmpty, store.projectError == nil {
-                    Text(store.project == nil ? "Open a project folder" : "No Git repositories found")
-                        .font(.callout).foregroundStyle(.secondary)
-                }
-            }
-            if let error = store.projectError {
-                Text(error).font(.caption).foregroundStyle(.secondary)
-                    .textSelection(.enabled).padding(.horizontal, 17).padding(.vertical, 12)
-            }
+            .padding(.horizontal, 12).frame(height: 46)
             Divider()
-            HStack {
-                Text("\(store.repositories.count) repositories")
-                Spacer()
-                Text("\(store.repositories.reduce(0) { $0 + $1.changes.count }) changes")
-            }
-            .font(.caption).foregroundStyle(.secondary).padding(.horizontal, 17).padding(.vertical, 12)
+            ZStack {
+                // Keep file selection and disclosure state mounted while browsing repositories.
+                ChangedFilesView(store: store)
+                    .disabled(store.pendingRepositoryID != nil || store.isLoadingRepositories)
+                .opacity(store.browsingProjects ? 0 : 1)
+                .disabled(store.browsingProjects)
+                .allowsHitTesting(!store.browsingProjects)
+                .accessibilityHidden(store.browsingProjects)
+                if store.browsingProjects { RepositoryBrowser(store: store) }
             }
         }
         .background(Color(reviewHex: palette.sidebar))
-    }
-}
-
-private struct RepositoryRow: View {
-    let repository: Repository
-
-    var body: some View {
-        HStack(alignment: .top, spacing: 9) {
-            Image(systemName: repository.error == nil ? "shippingbox" : "exclamationmark.triangle")
-                .foregroundStyle(repository.error == nil ? Color.secondary : Color.orange)
-                .padding(.top, 2)
-            VStack(alignment: .leading, spacing: 5) {
-                Text(repository.name).font(.system(size: 13, weight: .medium)).lineLimit(1)
-                if !repository.branch.isEmpty {
-                    // Label reserves a wider icon slot, which would indent the glyph past the name.
-                    HStack(spacing: 4) {
-                        Image(systemName: "arrow.triangle.branch")
-                        Text(repository.branch)
-                    }
-                    .font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1)
-                }
-            }
-            Spacer(minLength: 4)
-            if !repository.changes.isEmpty {
-                Text(repository.changes.count, format: .number)
-                    .font(.system(size: 11, weight: .medium, design: .rounded))
-                    .padding(.horizontal, 6).padding(.vertical, 2)
-                    .background(.quaternary, in: Capsule())
-            }
-        }
-        .padding(.vertical, 5)
     }
 }
 

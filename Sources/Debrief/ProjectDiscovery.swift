@@ -39,7 +39,8 @@ enum ProjectDiscovery {
         var repositories: [Repository] = []
         for (url, name) in candidates {
             try Task.checkCancellation()
-            guard manager.fileExists(atPath: url.path), let root = try await GitService.root(at: url.path), seen.insert(root).inserted else { continue }
+            guard manager.fileExists(atPath: url.path), let root = try await GitService.root(at: url.path),
+                  root == url.path, seen.insert(root).inserted else { continue }
             repositories.append(Repository(name: name, directory: root))
         }
         return repositories

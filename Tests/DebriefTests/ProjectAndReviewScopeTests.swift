@@ -4,6 +4,14 @@ import DebriefControl
 @testable import Debrief
 
 @MainActor struct ProjectAndReviewScopeTests {
+    @Test func directoryLabelsDistinguishWorktreesAndDeeperCollisions() {
+        let labels = DirectoryNames.labels(for: ["/work/main/project", "/work/feature/project", "/work/other/feature/project", "/work/docs"])
+        #expect(labels["/work/main/project"] == "main/project")
+        #expect(labels["/work/feature/project"] == "work/feature/project")
+        #expect(labels["/work/other/feature/project"] == "other/feature/project")
+        #expect(labels["/work/docs"] == "docs")
+    }
+
     @Test func switchingModesMatchesTheFileAndItsProposedCommit() async throws {
         let fixture = try await Fixture()
         for path in ["src/one.ts", "src/two.ts", "src/outside.ts"] { try fixture.write(path, "before\n") }
@@ -67,7 +75,7 @@ import DebriefControl
         #expect(store.selectedProposalID == "part1" && store.selectedReviewFileID == file.id)
     }
 
-    @Test func editingAndRemovingProjectsPreserveIdentityOrganizationAndSourceData() async throws {
+    @Test func editingAndRemovingRepositoriesPreserveIdentityOrganizationAndSourceData() async throws {
         let first = try await Fixture(), second = try await Fixture(), replacement = try await Fixture()
         for fixture in [first, second, replacement] {
             try fixture.write("file.ts", "before\n"); try await fixture.commit(); try fixture.write("file.ts", "after\n")
@@ -80,23 +88,24 @@ import DebriefControl
         store.saveProjectGroup(name: "Work")
         let group = try #require(store.projectOrganization.groups.first)
         store.assignProject(alpha.directory, groupID: group.id)
+        await store.loadProjects()
         await store.selectProject(alpha.id)
         let review = try await store.reviewLibrary.capture(repository: first.repository(), comparison: .combined, baseline: nil, title: "Retained", paths: nil, mutationID: UUID().uuidString)
         store.showProjects()
         let control = AppControl(store: store, startServer: false)
-        let edit = await control.respond(ControlRequest("projects.update", ["project": alpha.id, "name": "Edited", "directory": replacement.workspace.path]))
-        #expect(edit.ok && store.project?.id == alpha.id && store.project?.name == "Edited")
+        let edit = await control.respond(ControlRequest("repositories.update", ["repository": store.repositoryCatalog.first { $0.registrationID == alpha.id }!.id, "directory": replacement.workspace.path]))
+        #expect(edit.ok && store.project?.id == alpha.id && store.project?.name == "workspace")
         #expect(store.repository?.directory == replacement.workspace.path && store.browsingProjects)
         #expect(store.projectOrganization.assignments[replacement.workspace.path] == group.id)
         #expect(store.projectOrganization.assignments[first.workspace.path] == nil)
         #expect(store.projectOrganization.order == [replacement.workspace.path, second.workspace.path])
-        let duplicate = await control.respond(ControlRequest("projects.update", ["project": alpha.id, "directory": second.workspace.path]))
-        let blank = await control.respond(ControlRequest("projects.update", ["project": alpha.id, "name": "  "]))
+        let duplicate = await control.respond(ControlRequest("repositories.update", ["repository": store.repositoryCatalog.first { $0.registrationID == alpha.id }!.id, "directory": second.workspace.path]))
+        let blank = await control.respond(ControlRequest("repositories.update", ["repository": store.repositoryCatalog.first { $0.registrationID == alpha.id }!.id]))
         #expect(!duplicate.ok && !blank.ok && store.project?.directory == replacement.workspace.path)
         let reopened = WorkspaceStore(dataDirectory: data)
         await reopened.loadProjects()
-        #expect(reopened.projects.first?.name == "Edited" && reopened.projectOrganization == store.projectOrganization)
-        let removed = await control.respond(ControlRequest("projects.remove", ["project": alpha.id]))
+        #expect(reopened.projects.first?.name == "workspace" && reopened.projectOrganization == store.projectOrganization)
+        let removed = await control.respond(ControlRequest("repositories.remove", ["repository": store.repositoryCatalog.first { $0.registrationID == alpha.id }!.id]))
         #expect(removed.ok && store.projects.map(\.id) == [beta.id])
         #expect(store.selectedProjectID == nil && store.repository == nil && store.document == nil && store.browsingProjects)
         #expect(store.projectOrganization.assignments.isEmpty && store.projectOrganization.order == [second.workspace.path])
@@ -304,13 +313,15 @@ import DebriefControl
     }
 
     @Test func localProjectsGroupsSortingAndBrowsingPersistWithoutExternalApps() async throws {
-        let first = try await Fixture(), second = try await Fixture()
-        for fixture in [first, second] { try fixture.write("file.ts", "content\n"); try await fixture.commit() }
+        let first = try await Fixture(name: "alpha"), second = try await Fixture(name: "beta")
+        try first.write("file.ts", "content\n"); try await first.commit()
+        try second.write("file.ts", "content\n"); try await second.commit()
         let data = first.root.appendingPathComponent("Data")
         let store = WorkspaceStore(dataDirectory: data)
-        let alpha = WorkspaceProject(id: "alpha", name: "Alpha", directory: first.workspace.path)
-        let beta = WorkspaceProject(id: "beta", name: "Beta", directory: second.workspace.path)
+        let alpha = WorkspaceProject(id: "alpha", name: "Zulu", directory: first.workspace.path)
+        let beta = WorkspaceProject(id: "beta", name: "Alpha", directory: second.workspace.path)
         try store.importProjects([beta, alpha])
+        await store.loadProjects()
         store.saveProjectGroup(name: "Local")
         let group = try #require(store.projectOrganization.groups.first)
         store.assignProject(beta.directory, groupID: group.id)

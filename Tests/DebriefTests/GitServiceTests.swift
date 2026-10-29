@@ -7,14 +7,16 @@ final class Fixture: @unchecked Sendable {
     let root: URL
     let workspace: URL
 
-    init() async throws {
+    init(name: String = "workspace") async throws {
         root = FileManager.default.temporaryDirectory.appendingPathComponent("Debrief-tests-" + UUID().uuidString)
-        workspace = root.appendingPathComponent("workspace")
+        workspace = root.appendingPathComponent(name)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         let output = try await CommandRunner.run("/usr/bin/git", ["init", "--initial-branch=main", "--separate-git-dir=" + root.appendingPathComponent("metadata").path, workspace.path])
         guard output.status == 0 else { throw RepositoryError(message: output.text) }
         try await git(["config", "user.name", "Debrief Tests"])
         try await git(["config", "user.email", "tests@example.invalid"])
+        try await git(["config", "extensions.worktreeConfig", "true"])
+        try await git(["config", "--worktree", "core.worktree", workspace.path])
     }
 
     deinit { try? FileManager.default.removeItem(at: root) }
@@ -277,9 +279,17 @@ struct GitServiceTests {
         try Data("changed in worktree\n".utf8).write(to: worktree.appendingPathComponent("file.txt"))
         let repository = try await GitService.status(Repository(name: "review", directory: worktree.path))
         #expect(repository.branch == "review")
+        #expect(repository.name == fixture.workspace.lastPathComponent)
         #expect(repository.changes.map(\.path) == ["file.txt"])
         #expect(repository.gitDirectory.hasSuffix("/worktrees/review"))
         let original = try await fixture.repository()
         #expect(original.changes.isEmpty)
+    }
+
+    @Test func aDirectoryInsideARepositoryDoesNotContainThatParentRepository() async throws {
+        let fixture = try await Fixture()
+        try fixture.write("web/index.html", "content\n")
+        let project = WorkspaceProject(id: "web", name: "Web", directory: fixture.workspace.appendingPathComponent("web").path)
+        #expect(try await ProjectDiscovery.repositories(in: project).isEmpty)
     }
 }

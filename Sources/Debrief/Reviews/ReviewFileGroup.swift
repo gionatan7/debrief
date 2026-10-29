@@ -21,20 +21,8 @@ struct ReviewFileGroup: View {
         let statistics = store.reviewFileStatistics(review)
         let total = store.totalLineStatistics(statistics)
         Group {
-            HStack(spacing: 4) {
-                Button { collapsed.toggle() } label: {
-                    HStack(spacing: 7) {
-                        Image(systemName: collapsed ? "chevron.right" : "chevron.down")
-                            .font(.system(size: 9, weight: .semibold)).frame(width: 9)
-                        Text("\(review.title) (\(review.files.count))").lineLimit(1).truncationMode(.middle)
-                        Spacer(minLength: 4)
-                        LineChangeBadge(stats: total)
-                    }.frame(height: 30).contentShape(Rectangle())
-                }
-                .buttonStyle(.plain).help(review.title)
-                .accessibilityLabel(review.title)
-                .accessibilityValue(collapsed ? "Collapsed" : "Expanded")
-                .accessibilityIdentifier("toggle-review-group-\(review.groupID)")
+            ReviewGroupHeader(title: review.title, fileCount: review.files.count, statistics: total,
+                collapsed: $collapsed, identifier: "toggle-review-group-\(review.groupID)") {
                 Menu {
                     Button("All changes") { selectProposal(nil) }
                     Divider()
@@ -60,9 +48,8 @@ struct ReviewFileGroup: View {
                 } label: { Image(systemName: "ellipsis") }
                 .menuStyle(.borderlessButton).fixedSize().accessibilityLabel("Options for \(review.title)")
             }
-            .font(.system(size: 11, weight: .semibold)).foregroundStyle(.secondary)
             .selectionDisabled().listRowSeparator(.hidden)
-            .listRowInsets(EdgeInsets(top: 0, leading: 10, bottom: 0, trailing: 8))
+            .listRowInsets(EdgeInsets(top: 0, leading: 4, bottom: 0, trailing: 8))
             if !collapsed {
                 ForEach(review.proposals) { proposal in
                     ReviewProposalFiles(store: store, review: review, proposal: proposal, files: review.files(in: proposal.id),
@@ -155,19 +142,8 @@ private struct ReviewProposalFiles: View {
         if nested {
             let title = proposal?.title ?? "Unassigned"
             let total = store.totalLineStatistics(statistics)
-            HStack(spacing: 4) {
-                Button { collapsed.toggle() } label: {
-                    HStack(spacing: 7) {
-                        Image(systemName: collapsed ? "chevron.right" : "chevron.down")
-                            .font(.system(size: 9, weight: .semibold)).frame(width: 9)
-                        Text("\(title) (\(files.count))").lineLimit(2).multilineTextAlignment(.leading)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                        LineChangeBadge(stats: total)
-                    }.frame(minHeight: 30).contentShape(Rectangle())
-                }
-                .buttonStyle(.plain).help(title)
-                .accessibilityLabel(title).accessibilityValue(collapsed ? "Collapsed" : "Expanded")
-                .accessibilityIdentifier("toggle-review-proposal-\(review.groupID)-\(proposal.map { "commit-" + $0.id } ?? "unassigned")")
+            ReviewGroupHeader(title: title, fileCount: files.count, statistics: total, collapsed: $collapsed,
+                identifier: "toggle-review-proposal-\(review.groupID)-\(proposal.map { "commit-" + $0.id } ?? "unassigned")") {
                 if let proposal {
                     Button { showingMessage = true } label: { Image(systemName: "doc.text").frame(width: 22, height: 24) }
                         .buttonStyle(.plain).help("Show full commit message")
@@ -186,9 +162,8 @@ private struct ReviewProposalFiles: View {
                         }
                 }
             }
-            .font(.system(size: 11, weight: .medium)).foregroundStyle(.secondary)
             .selectionDisabled().listRowSeparator(.hidden)
-            .listRowInsets(EdgeInsets(top: 0, leading: 26, bottom: 0, trailing: 8))
+            .listRowInsets(EdgeInsets(top: 0, leading: 12, bottom: 0, trailing: 8))
         }
         if !nested || !collapsed {
             if store.fileTree {
@@ -196,17 +171,56 @@ private struct ReviewProposalFiles: View {
                     FileChange(file: ChangedFile(path: $0.path, originalPath: $0.oldPath, worktreeStatus: $0.status), comparison: .combined)
                 }), statistics: statistics, expandedFolders: $expandedFolders, reviewID: review.id,
                     reviewFileIDs: Dictionary(uniqueKeysWithValues: visibleFiles.map { ($0.path, $0.id) }),
-                    proposalID: proposal?.id, indentation: nested ? 32 : 16)
+                    proposalID: proposal?.id, repositoryDirectory: review.repository, indentation: nested ? 8 : 0)
             } else {
                 ForEach(visibleFiles.map { ScopedFileBrowserRow(item: $0, reviewID: review.id, proposalID: proposal?.id) }) { row in
                     let file = row.item
-                    ChangedFileRow(change: FileChange(file: ChangedFile(path: file.path, originalPath: file.oldPath, worktreeStatus: file.status), comparison: .combined), statistics: statistics[file.path])
+                    ChangedFileRow(change: FileChange(file: ChangedFile(path: file.path, originalPath: file.oldPath, worktreeStatus: file.status), comparison: .combined), statistics: statistics[file.path], repositoryDirectory: review.repository)
                         .tag(FileBrowserSelection.review(reviewID: review.id, fileID: file.id, proposalID: proposal?.id))
                         .listRowSeparator(.hidden)
-                        .listRowInsets(EdgeInsets(top: 0, leading: nested ? 42 : 26, bottom: 0, trailing: 8))
+                        .listRowInsets(EdgeInsets(top: 0, leading: nested ? 20 : 12, bottom: 0, trailing: 8))
                         .help(file.path)
                 }
             }
         }
+    }
+}
+
+private struct ReviewGroupHeader<Actions: View>: View {
+    let title: String
+    let fileCount: Int
+    let statistics: LineChangeStats
+    @Binding var collapsed: Bool
+    let identifier: String
+    @ViewBuilder var actions: () -> Actions
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Button { collapsed.toggle() } label: {
+                Text(title)
+                    .font(.system(size: 12, weight: .semibold)).foregroundStyle(.primary)
+                    .lineLimit(1).truncationMode(.tail)
+                    .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain).help(title)
+            .accessibilityLabel(title).accessibilityValue(collapsed ? "Collapsed" : "Expanded")
+            HStack(spacing: 6) {
+                Button { collapsed.toggle() } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: collapsed ? "chevron.right" : "chevron.down")
+                            .font(.system(size: 9, weight: .semibold)).frame(width: 9)
+                        Text("\(fileCount) \(fileCount == 1 ? "file" : "files")").monospacedDigit().fixedSize()
+                        LineChangeBadge(stats: statistics)
+                        Spacer(minLength: 0)
+                    }.frame(height: 20).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(title).accessibilityValue(collapsed ? "Collapsed" : "Expanded")
+                .accessibilityIdentifier(identifier)
+                actions()
+            }
+            .font(.system(size: 11)).foregroundStyle(.secondary)
+        }
+        .padding(.vertical, 4)
     }
 }

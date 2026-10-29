@@ -37,15 +37,28 @@ export const normalizeBuildSource = (path: string, input: string): string => {
         });
         if (result.diagnostics?.some(d => d.category === ts.DiagnosticCategory.Error)) throw new Error('Cannot estimate invalid TypeScript');
         source = result.outputText.replace(/^export \{\};?\s*$/gm, '');
-        parser = js;
+        // The compiler already validated the syntax and removed comments. A second grammar
+        // can reject valid emitted JavaScript, including defaulted destructured parameters.
+        parser = undefined;
     }
     const ranges: [number, number][] = [];
     if (parser && source) {
         const tree = parser.parse(source);
+        let parserError = false;
         tree.iterate({ enter(node) {
-            if (node.type.isError && ['js', 'jsx', 'mjs', 'cjs', 'ts', 'tsx', 'mts', 'cts'].includes(extension)) throw new Error('Cannot estimate invalid JavaScript');
+            if (node.type.isError) parserError = true;
             if (/comment/i.test(node.name)) { ranges.push([node.from, node.to]); return false; }
         }});
+        if (parserError && ['js', 'jsx', 'mjs', 'cjs'].includes(extension)) {
+            // Recovery nodes are highlighting limitations, not proof of invalid syntax.
+            // Consult the bundled compiler only on this uncommon path, keeping normal JS fast.
+            const validation = ts.transpileModule(source, {
+                fileName: path,
+                compilerOptions: { target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.ESNext, jsx: ts.JsxEmit.Preserve, allowJs: true },
+                reportDiagnostics: true,
+            });
+            if (validation.diagnostics?.some(d => d.category === ts.DiagnosticCategory.Error)) throw new Error('Cannot estimate invalid JavaScript');
+        }
     } else if (extension === 'swift' || extension === 'scss') {
         const language = extension === 'swift' ? swift : scss;
         const state = language.startState?.(2);

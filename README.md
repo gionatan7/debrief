@@ -4,7 +4,7 @@ A native macOS app for reviewing local Git changes, and for reading what a codin
 
 - Browse staged, unstaged, and combined changes, or compare against any commit or branch, in a split or unified diff.
 - Coding agents use the `debrief` CLI and bundled skill to capture a review: a What/Why note for every changed block, proposed commits, and screenshot evidence. Proposals never stage, commit, or apply anything to your repository.
-- Open any folder and organize projects locally with optional groups, manual ordering, and name or recent sorting.
+- Browse repositories with optional groups, manual ordering, and name or recent sorting. Worktrees appear under their shared repository and can be switched from the header menu.
 
 Debrief works offline. Reviews and preferences stay in `~/Library/Application Support/Debrief`, readable only by your user, and the CLI talks to the app over a same-user local socket.
 

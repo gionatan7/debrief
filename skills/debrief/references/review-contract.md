@@ -97,3 +97,11 @@ Evidence adds an app-generated optional `importedAt` timestamp. Image purging se
 Purge/cleanup previews return `planID`, review/image counts, estimated logical bytes, pending-deletion count and up to 128 review IDs. Execution requires `--confirm true --plan-id ID`; changed targets require another preview. Partial failures return `ok:false`, `code:cleanup_incomplete`, and a result containing removed IDs/counts and `errors`. Retention updates may already be saved when cleanup fails: inspect `storage retention` and `storage status` before retrying. Pending deletion directories represent already committed purges and are retried at startup.
 
 `context prepare` returns `contextID`, `scope`, `fileCount`, `totalBytes` and `truncated`. `context read` returns exact base64 byte pages using the normal content contract. The prepared prompt remains stable across pages until another prepare, a text purge, or app exit. `context copy` puts it on the local clipboard. It does not send data to any service. Image pixels are not included; captions may still contain private information.
+
+## Repository navigation
+
+`repositories list` returns a paginated catalog grouped by shared Git metadata, with repository `id`, `name`, primary `directory`, and `worktrees`. Each worktree includes `id` (absolute checkout path), `directory`, `branch`, optional `head`, and main/lock/prunable flags. Unavailable and bare checkouts are excluded from selectable worktrees.
+
+Use `repositories select ID` for its remembered checkout or `worktrees select WORKTREE_ID` for an exact checkout. `worktrees list --repository ID` refreshes Git worktree metadata. `navigate repositories` opens the catalog. Repository membership/order/groups persist across checkouts; selected worktrees persist per repository.
+
+Review `repository` paths and `--repository ROOT` parameters identify the exact captured checkout, preserving isolation between worktrees. Shared catalog IDs do not replace review ownership, captured root paths, or immutable snapshot IDs.

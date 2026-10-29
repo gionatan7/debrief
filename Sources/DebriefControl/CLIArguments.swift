@@ -5,15 +5,16 @@ public enum CLIArguments {
     Debrief — native repository review and agent control (JSON output)
 
     debrief status | capabilities | launch [--app PATH] | quit | restart [--app PATH]
-    debrief projects list | reload | open --directory PATH | select PROJECT_ID
-    debrief projects import --file PROJECTS_JSON
-    debrief projects update PROJECT_ID [--name NAME] [--directory PATH]
-    debrief projects remove PROJECT_ID
-    debrief projects organize [--sort manual|name|recent] [--grouped true|false]
-    debrief projects group PROJECT_ID --group GROUP_ID|none
+    debrief repositories list [--offset N] [--limit N]
+    debrief repositories reload | open --directory PATH | select REPOSITORY_ID
+    debrief repositories import --file REPOSITORIES_JSON
+    debrief repositories update REPOSITORY_ID --directory PATH
+    debrief repositories remove REPOSITORY_ID
+    debrief repositories organize [--sort manual|name|recent] [--grouped true|false]
+    debrief repositories group REPOSITORY_ID --group GROUP_ID|none
+    debrief worktrees list [--repository REPOSITORY_ID] [--offset N] [--limit N]
+    debrief worktrees select WORKTREE_ID
     debrief groups list | add --name NAME | rename GROUP_ID --name NAME | remove GROUP_ID
-    debrief repositories list [--project PROJECT_ID] [--offset N] [--limit N]
-    debrief repositories select REPOSITORY_ID
     debrief changes list [--repository REPOSITORY_ID] [--comparison combined|staged|unstaged|baseline] [--baseline REF] [--offset N] [--limit N]
     debrief changes select --path PATH [--repository REPOSITORY_ID] [--comparison staged|unstaged|baseline] [--baseline REF]
     debrief changes show
@@ -22,7 +23,7 @@ public enum CLIArguments {
     debrief view set [--theme cobalt2|dark|light|system] [--layout split|unified] [--tree true|false] [--build true|false] [--wrap true|false] [--collapse true|false] [--exclude-tests true|false] [--filter TEXT]
       [--comparison combined|staged|unstaged|baseline] [--baseline REF] [--browse changes|reviews]
       [--review-tab diff|screenshots] [--comments true|false]
-    debrief navigate next | previous | projects
+    debrief navigate next | previous | repositories
     debrief refresh | reveal
     debrief reviews list [--repository REPOSITORY_ID | --all true] [--thread THREAD_ID] [--state active|archived|discarded|all] [--offset N] [--limit N]
     debrief reviews archive REVIEW_ID [--expected-revision N] [--commits SHA1,SHA2] [--thread THREAD_ID]
@@ -59,6 +60,8 @@ public enum CLIArguments {
     debrief skill path | install --directory EXISTING_SKILLS_DIRECTORY
 
     Responses use {ok,result,error,code}. Lists return items,total,offset,nextOffset.
+    Repository catalog IDs identify shared Git metadata; worktree IDs are checkout paths.
+    Review/change/storage --repository paths identify the exact worktree, not the catalog ID.
     Content/patch offsets and limits are bytes; concatenate decoded base64 pages for exact UTF-8.
     Paths for imported JSON and screenshots must be absolute. submit/attach also accept
     --file - for JSON on stdin (under 1 MiB); JSON files may be up to 8 MiB.
@@ -100,17 +103,18 @@ public enum CLIArguments {
         let specs: [String: (String?, Set<String>)] = [
             "status": (nil, []), "capabilities": (nil, []), "launch": (nil, ["app"]), "quit": (nil, []), "restart": (nil, ["app"]),
             "refresh": (nil, []), "reveal": (nil, []), "install": (nil, ["directory"]),
-            "projects.list": (nil, []), "projects.reload": (nil, []), "projects.open": (nil, ["directory"]), "projects.select": ("project", []),
-            "projects.import": (nil, ["file"]),
-            "projects.update": ("project", ["name", "directory"]), "projects.remove": ("project", []),
-            "projects.organize": (nil, ["sort", "grouped"]), "projects.group": ("project", ["group"]),
+            "repositories.list": (nil, ["offset", "limit"]), "repositories.reload": (nil, []),
+            "repositories.open": (nil, ["directory"]), "repositories.select": ("repository", []),
+            "repositories.import": (nil, ["file"]), "repositories.update": ("repository", ["directory"]),
+            "repositories.remove": ("repository", []), "repositories.organize": (nil, ["sort", "grouped"]),
+            "repositories.group": ("repository", ["group"]),
+            "worktrees.list": (nil, ["repository", "offset", "limit"]), "worktrees.select": ("worktree", []),
             "groups.list": (nil, []), "groups.add": (nil, ["name"]), "groups.rename": ("group", ["name"]), "groups.remove": ("group", []),
-            "repositories.list": (nil, ["project", "offset", "limit"]), "repositories.select": ("repository", []),
             "changes.list": (nil, ["repository", "comparison", "baseline", "offset", "limit"]),
             "changes.select": (nil, ["path", "repository", "comparison", "baseline"]), "changes.show": (nil, []), "changes.content": (nil, ["side", "offset", "limit"]),
             "view.get": (nil, []), "view.set": (nil, ["theme", "layout", "tree", "build", "wrap", "collapse", "filter", "comparison", "baseline", "browse", "review-tab", "comments", "exclude-tests"]),
             "navigate.next": (nil, []), "navigate.previous": (nil, []),
-            "navigate.projects": (nil, []),
+            "navigate.repositories": (nil, []),
             "reviews.list": (nil, ["repository", "all", "offset", "limit", "thread", "state"]),
             "reviews.archive": ("review", ["expected-revision", "commits", "thread"]),
             "reviews.discard": ("review", ["expected-revision", "thread"]),

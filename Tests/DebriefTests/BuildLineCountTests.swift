@@ -20,6 +20,11 @@ import DebriefControl
         let unavailable = removed.withBuildEstimate(LineChangeStats(isUnavailable: true))
         #expect(unavailable.additions == 2 && unavailable.deletions == 9 && unavailable.buildEstimate?.label == "~ N/A")
         #expect(LineChangeStats.total([added, unavailable]).buildEstimate?.isUnavailable == true)
+        let partial = LineChangeStats.total([added, unavailable])
+        #expect(partial.buildEstimate?.isPartial == true && partial.buildEstimate?.label == "~8")
+        #expect(partial.buildEstimate?.accessibilityLabel.contains("Excludes") == true)
+        #expect(LineChangeStats.total([added, pending]).buildEstimate?.label == "~8")
+        #expect(LineChangeStats.total([unavailable]).buildEstimate?.label == "~ N/A")
         let binary = LineChangeStats().withBuildEstimate(LineChangeStats(isBinary: true))
         #expect(binary.isBinary && binary.buildEstimate == nil, "Binary files must not display a zero NLOC estimate")
     }

@@ -16,6 +16,18 @@ Use the `debrief` CLI. A bare invocation reviews this chat's owned uncommitted w
 
 Use returned replacement snapshot IDs/revisions afterward. Tell the user the diff is open and continue preparing it.
 
+## Repositories and worktrees
+
+The app lists **Repositories**, grouping checkouts by their shared Git metadata. A repository with multiple worktrees shows indented checkout rows; its header menu switches worktrees. Repositories with identical names remain separate when they have different Git metadata.
+
+- `repositories list` returns paginated repository IDs, names, primary locations, and nested worktrees. `repositories select REPOSITORY_ID` opens its last selected checkout.
+- `worktrees list --repository REPOSITORY_ID` refreshes checkout metadata; `worktrees select WORKTREE_ID` opens an exact checkout. A worktree ID is its absolute checkout path. Selection never creates, removes, or changes Git worktrees.
+- `repositories open --directory PATH` registers repositories at a location; `repositories import --file FILE` accepts a JSON array of `{ "directory": "/absolute/repository" }` entries. `repositories reload` refreshes the catalog.
+- `repositories organize`, `repositories group`, and `groups` manage independent ordering and groups. `repositories update ID --directory PATH` updates a saved location; `repositories remove ID` unregisters the repository and its worktree rows, keeping repository files and review data.
+- `navigate repositories` returns to the full list. `status` / `view get` distinguish `repositoryID` (shared repository) from `worktreeID` (selected checkout), and report `repositoriesVisible`.
+
+For review commands, `--repository ROOT` remains the absolute **worktree root being reviewed**, resolved from the current chat's Git checkout. Do not substitute another worktree or the shared repository ID. The old `projects` commands and `--project` selectors have been removed.
+
 ## Publish progressively
 
 Read [the contract](references/review-contract.md) when constructing submissions. Reuse known rationale and valid checks.

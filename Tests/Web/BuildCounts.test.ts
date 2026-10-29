@@ -26,4 +26,15 @@ test('handles multiline comments and embedded HTML languages with existing parse
 
 test('reports invalid syntax instead of substituting raw counts', () => {
     expect(() => countBuildChanges('app.ts', '', 'const value: = ;')).toThrow();
+    expect(() => countBuildChanges('app.js', '', 'const = ;')).toThrow();
+});
+
+test('counts valid defaulted destructuring even when the highlighting parser recovers', () => {
+    for (const path of ['app.ts', 'app.js']) {
+        const before = 'export const example = ({ signal } = {}) => signal; // before\n';
+        expect(countBuildChanges(path, before, before.replace('before', 'changed comment'))).toEqual({ additions: 0, deletions: 0 });
+        const after = before + 'export const enabled = true;\n';
+        const added = countBuildChanges(path, before, after);
+        expect(added.additions - added.deletions).toBe(1);
+    }
 });

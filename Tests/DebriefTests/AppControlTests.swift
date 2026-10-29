@@ -11,7 +11,7 @@ import DebriefControl
         try fixture.write("file.ts", "const value = 2;\n")
         let store = WorkspaceStore(dataDirectory: fixture.root.appendingPathComponent("Data"))
         let control = AppControl(store: store, startServer: false)
-        let opened = await control.respond(ControlRequest("projects.open", ["directory": fixture.workspace.path]))
+        let opened = await control.respond(ControlRequest("repositories.open", ["directory": fixture.workspace.path]))
         #expect(opened.ok)
         let selected = await control.respond(ControlRequest("changes.select", ["repository": fixture.workspace.path, "path": "file.ts", "comparison": "unstaged"]))
         #expect(selected.ok)

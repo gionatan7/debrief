@@ -15,6 +15,7 @@ struct ProjectOrganization: Codable, Equatable, Sendable {
 
 extension WorkspaceStore {
     func organizedProjects(groupID: String? = nil, all: Bool = false) -> [WorkspaceProject] {
+        let names = Dictionary(uniqueKeysWithValues: repositoryCatalog.map { ($0.registrationID, $0.name) })
         let ranks = projectOrganization.order.enumerated().reduce(into: [String: Int]()) { $0[$1.element] = $1.offset }
         let knownGroups = Set(projectOrganization.groups.map(\.id))
         return projects.filter { project in
@@ -30,7 +31,9 @@ extension WorkspaceStore {
                 let lhs = ranks[left.directory] ?? Int.max, rhs = ranks[right.directory] ?? Int.max
                 if lhs != rhs { return lhs < rhs }
             }
-            let order = left.name.localizedStandardCompare(right.name)
+            let leftName = names[left.id] ?? left.name
+            let rightName = names[right.id] ?? right.name
+            let order = leftName.localizedStandardCompare(rightName)
             return order == .orderedSame ? left.directory < right.directory : order == .orderedAscending
         }
     }
@@ -82,7 +85,10 @@ extension WorkspaceStore {
         savePreferences()
     }
 
-    func showProjects() { browsingProjects = true }
+    func showProjects() {
+        browsingProjects = true
+        Task { await refreshRepositoryCatalog(force: true); await refreshProjectActivity() }
+    }
 
     func invalidateProjectActivity() {
         projectActivityTask?.cancel()
@@ -97,6 +103,7 @@ extension WorkspaceStore {
         guard projectOrganization.sorting == "recent" else { return }
         if let task = projectActivityTask { await task.value; return }
         let catalog = projects
+        let families = repositoryCatalog
         if !force, projectActivityCatalog == catalog, let loaded = projectActivityLoaded, Date().timeIntervalSince(loaded) < 30 { return }
         let request = UUID()
         projectActivityRequest = request
@@ -115,7 +122,10 @@ extension WorkspaceStore {
             var dates: [String: Date] = [:]
             for project in catalog {
                 guard !Task.isCancelled else { return }
-                let repositories = (try? await ProjectDiscovery.repositories(in: project)) ?? []
+                let repositories: [Repository]
+                if let family = families.first(where: { $0.registrationID == project.id }) {
+                    repositories = family.worktrees.map { Repository(name: family.name, directory: $0.directory) }
+                } else { repositories = (try? await ProjectDiscovery.repositories(in: project)) ?? [] }
                 let roots = Set(repositories.map(\.directory))
                 var newest = reviewDates.filter { roots.contains($0.0) || $0.0 == project.directory || $0.0.hasPrefix(project.directory + "/") }.map(\.1).max()
                 for repository in repositories {

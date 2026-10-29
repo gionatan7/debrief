@@ -10,7 +10,7 @@ import DebriefControl
             var request = try CLIArguments.parse(arguments)
             if ["reviews.capture", "reviews.update", "reviews.archive", "reviews.discard", "reviews.restore"].contains(request.operation), request.arguments["thread"] == nil,
                let thread = ProcessInfo.processInfo.environment["CODEX_THREAD_ID"], !thread.isEmpty { request.arguments["thread"] = thread }
-            if ["reviews.submit", "reviews.attach", "projects.import"].contains(request.operation), request.arguments["file"] == "-" {
+            if ["reviews.submit", "reviews.attach", "repositories.import"].contains(request.operation), request.arguments["file"] == "-" {
                 var input = Data()
                 while let chunk = try FileHandle.standardInput.read(upToCount: min(8192, LocalControl.maximumMessage - input.count)), !chunk.isEmpty {
                     input.append(chunk)
