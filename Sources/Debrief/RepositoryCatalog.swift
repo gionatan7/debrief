@@ -88,12 +88,19 @@ extension GitService {
 
 extension WorkspaceStore {
     var selectedCatalogRepository: RepositoryCatalogEntry? {
+        if let context = repositoryCatalog.first(where: { $0.registrationID == selectedProjectID }),
+           selectedRepositoryID == nil || repositories.contains(where: { $0.id == selectedRepositoryID }) {
+            return context
+        }
         if let selectedRepositoryID { return repositoryCatalog.first { $0.worktrees.contains { $0.id == selectedRepositoryID } } }
         return repositoryCatalog.first { $0.registrationID == selectedProjectID }
     }
     var repositoryTitle: String { selectedCatalogRepository?.name ?? repository?.name ?? "Repositories" }
     var selectedCatalogWorktree: RepositoryWorktree? {
-        selectedCatalogRepository?.worktrees.first { $0.directory == selectedRepositoryID }
+        guard let entry = selectedCatalogRepository else { return nil }
+        return entry.worktrees.first { $0.directory == selectedRepositoryID }
+            ?? entry.worktrees.first { $0.directory == selectedWorktrees[entry.id] }
+            ?? entry.worktrees.first
     }
 
     func organizedRepositoryCatalog(groupID: String? = nil, all: Bool = false) -> [RepositoryCatalogEntry] {
@@ -175,8 +182,9 @@ extension WorkspaceStore {
             self.projectError = failed.isEmpty ? nil : "\(failed.count) repositories could not be loaded. Their saved locations are retained."
             let activeDirectory = self.selectedRepositoryID ?? previousDirectory
             let activeID = self.selectedProjectID ?? previousID
-            let selected = entries.first { entry in entry.worktrees.contains { $0.directory == activeDirectory } }
-                ?? entries.first { origins[$0.id]?.contains(where: { $0.id == activeID }) == true }
+            let context = entries.first { origins[$0.id]?.contains(where: { $0.id == activeID }) == true }
+            let selected = context
+                ?? entries.first { entry in entry.worktrees.contains { $0.directory == activeDirectory } }
                 ?? entries.first
             self.selectedProjectID = selected?.registrationID
             self.preferredProjectDirectory = selected?.directory

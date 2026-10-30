@@ -20,6 +20,7 @@ struct WorkspaceView: View {
                                       palette: palette)
                         .frame(width: 155)
                     Spacer(minLength: 8)
+                    RepositorySyncButton(store: store)
                     Picker("Compare", selection: Binding(get: { store.comparison }, set: { value in Task { await store.selectComparison(value) } })) {
                         ForEach(Comparison.allCases) { comparison in
                             Text(comparison.rawValue).tag(comparison)
@@ -28,7 +29,7 @@ struct WorkspaceView: View {
                     .labelsHidden().frame(width: 140)
                     .accessibilityLabel("Compare")
                     .disabled(store.repository == nil)
-                    Button { Task { await store.refresh() } } label: {
+                    Button { Task { await store.refresh(discoverRepositories: true) } } label: {
                         Label("Refresh", systemImage: "arrow.clockwise").labelStyle(.iconOnly)
                     }
                     .buttonStyle(.borderless).help("Refresh changes (⌘R)")
@@ -149,7 +150,7 @@ private struct WorkspaceSidebar: View {
                 if !store.browsingProjects, let entry = store.selectedCatalogRepository {
                     if entry.worktrees.count > 1 {
                         let labels = DirectoryNames.labels(for: entry.worktrees.map(\.directory))
-                        Picker("Worktree", selection: Binding(get: { store.selectedRepositoryID ?? store.selectedWorktrees[entry.id] ?? entry.directory }, set: { value in
+                        Picker("Worktree", selection: Binding(get: { store.selectedCatalogWorktree?.id ?? entry.directory }, set: { value in
                             Task { do { try await store.selectWorktree(value) } catch { store.projectError = error.localizedDescription } }
                         })) {
                             ForEach(entry.worktrees) { tree in
@@ -159,7 +160,7 @@ private struct WorkspaceSidebar: View {
                         .labelsHidden().pickerStyle(.menu).frame(maxWidth: 220)
                         .accessibilityLabel("Switch worktree").accessibilityIdentifier("switch-worktree")
                         .disabled(store.isLoadingRepositories)
-                    } else if let branch = store.repository?.branch, !branch.isEmpty {
+                    } else if let branch = store.repositories.first(where: { $0.id == store.selectedCatalogWorktree?.id })?.branch, !branch.isEmpty {
                         Text(branch).font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1)
                     }
                 }
@@ -172,8 +173,14 @@ private struct WorkspaceSidebar: View {
             Divider()
             ZStack {
                 // Keep file selection and disclosure state mounted while browsing repositories.
-                ChangedFilesView(store: store)
-                    .disabled(store.pendingRepositoryID != nil || store.isLoadingRepositories)
+                VStack(spacing: 0) {
+                    if store.repositories.count > 1 {
+                        ContainedRepositoryPicker(store: store)
+                        Divider()
+                    }
+                    ChangedFilesView(store: store)
+                        .disabled(store.pendingRepositoryID != nil || store.isLoadingRepositories)
+                }
                 .opacity(store.browsingProjects ? 0 : 1)
                 .disabled(store.browsingProjects)
                 .allowsHitTesting(!store.browsingProjects)
@@ -182,6 +189,41 @@ private struct WorkspaceSidebar: View {
             }
         }
         .background(Color(reviewHex: palette.sidebar))
+    }
+}
+
+private struct ContainedRepositoryPicker: View {
+    let store: WorkspaceStore
+
+    var body: some View {
+        List(selection: Binding(get: { store.pendingRepositoryID ?? store.selectedRepositoryID }, set: { value in
+            if let value { Task { await store.selectRepository(value) } }
+        })) {
+            ForEach(store.repositories) { repository in
+                HStack(spacing: 7) {
+                    Image(systemName: repository.error == nil ? "shippingbox" : "exclamationmark.triangle").foregroundStyle(.secondary)
+                    Text(repository.name).lineLimit(1).truncationMode(.tail).layoutPriority(1)
+                    Spacer(minLength: 0)
+                    Text(repository.branch).font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1)
+                    if !repository.changes.isEmpty {
+                        Text(repository.changes.count, format: .number)
+                            .font(.system(size: 11, weight: .medium)).monospacedDigit()
+                            .padding(.horizontal, 6).padding(.vertical, 2).background(.quaternary, in: Capsule())
+                    }
+                }
+                .font(.system(size: 13)).frame(height: 26).tag(repository.id)
+                .help(repository.error ?? repository.directory)
+                .accessibilityIdentifier("contained-repository-\(repository.id)")
+                .contextMenu {
+                    Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: repository.directory)]) }
+                    Button("Copy path") { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(repository.directory, forType: .string) }
+                }
+            }
+        }
+        .listStyle(.sidebar).scrollContentBackground(.hidden).scrollIndicators(.visible)
+        .frame(height: CGFloat(min(store.repositories.count, 5)) * 34 + 12)
+        .disabled(store.isLoadingRepositories)
+        .accessibilityLabel("Repositories in this checkout")
     }
 }
 

@@ -11,7 +11,7 @@ struct DiffPane: View {
                 Text(store.selectedFile?.path ?? "Changes")
                     .font(.system(size: 12, weight: .medium)).lineLimit(1).truncationMode(.middle)
                     .textSelection(.enabled)
-                if let stats = store.selectedFileStatistics { LineChangeBadge(stats: stats) }
+                if let stats = store.selectedFileStatistics { LineChangeBadge(stats: stats, filePath: store.selectedFile?.path) }
                 Spacer(minLength: 8)
                 CopyPromptMenu(store: store)
                 Picker("Diff layout", selection: $store.unified) {
@@ -112,28 +112,33 @@ struct IconToggleStyle: ToggleStyle {
 
 struct LineChangeBadge: View {
     let stats: LineChangeStats
+    var filePath: String? = nil
     var body: some View {
         if !stats.isBinary && (stats.hasChanges || stats.buildEstimate != nil) {
             HStack(spacing: 7) {
                 if let estimate = stats.buildEstimate {
-                    BuildDeltaBadge(estimate: estimate)
+                    BuildDeltaBadge(estimate: estimate, isMuted: filePath.map(TestFilePath.matches) ?? false)
                 } else {
                     Text("+\(stats.additions)").foregroundStyle(.green)
                     Text("−\(stats.deletions)").foregroundStyle(.red)
                 }
             }.font(.system(size: 11, weight: .medium, design: .monospaced)).fixedSize()
                 .accessibilityElement(children: .ignore)
-                .accessibilityLabel(stats.buildEstimate?.accessibilityLabel ?? "\(stats.additions) lines added, \(stats.deletions) lines removed")
+                .accessibilityLabel((stats.buildEstimate?.accessibilityLabel ?? "\(stats.additions) lines added, \(stats.deletions) lines removed")
+                    + (stats.buildEstimate != nil && filePath.map(TestFilePath.matches) == true ? ". Test file, excluded from Build totals." : ""))
         }
     }
 }
 
 struct BuildDeltaBadge: View {
     let estimate: BuildLineEstimate
+    var isMuted = false
     var body: some View {
+        let description = estimate.accessibilityLabel + (isMuted ? ". Test file, excluded from Build totals." : "")
         Text(estimate.label)
             .foregroundStyle((estimate.isPending || estimate.isUnavailable) && !estimate.isPartial || estimate.delta == 0 ? Color.secondary : estimate.delta > 0 ? .green : .red)
-            .help(estimate.accessibilityLabel)
-            .accessibilityLabel(estimate.accessibilityLabel)
+            .opacity(isMuted ? 0.5 : 1)
+            .help(description)
+            .accessibilityLabel(description)
     }
 }

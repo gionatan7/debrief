@@ -76,7 +76,7 @@ struct ReviewDetail: View {
             HStack {
                 Text(store.reviewDocument?.path ?? store.activeReview?.title ?? store.currentRepositoryReview?.title ?? "Review")
                     .font(.system(size: 12, weight: .medium)).lineLimit(1).truncationMode(.middle)
-                LineChangeBadge(stats: store.selectedReviewFileStatistics)
+                LineChangeBadge(stats: store.selectedReviewFileStatistics, filePath: store.selectedReviewFile?.path)
                 Spacer()
                 Button { store.reviewTab = "screenshots" } label: {
                     Label("Screenshots (\(store.visibleReviewEvidence.count))", systemImage: "photo.on.rectangle")

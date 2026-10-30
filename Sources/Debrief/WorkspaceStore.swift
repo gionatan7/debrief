@@ -22,6 +22,12 @@ final class WorkspaceStore {
     var browsingProjects = true
     var selectedProjectID: String?
     var repositories: [Repository] = []
+    var repositorySyncState: RepositorySyncState?
+    var repositorySyncStatusError: String?
+    var repositorySyncError: String?
+    var syncingRepositoryID: String?
+    var syncAction: RepositorySyncAction?
+    @ObservationIgnored var repositorySyncRequest = UUID()
     private(set) var pendingRepositoryID: String?
     @ObservationIgnored private var repositorySelectionTask: Task<Void, Never>?
     @ObservationIgnored private var repositorySelectionRequest = UUID()
@@ -787,6 +793,10 @@ final class WorkspaceStore {
     func openProject() async {
         let request = UUID()
         projectLoadRequest = request
+        repositorySelectionTask?.cancel()
+        repositorySelectionTask = nil
+        repositorySelectionRequest = UUID()
+        pendingRepositoryID = nil
         watcher = nil
         refreshTask?.cancel()
         repositories = []
@@ -795,25 +805,25 @@ final class WorkspaceStore {
         selectedChangeID = nil
         document = nil
         filter = ""
-        guard let project else { return }
+        guard let project else { isLoadingRepositories = false; return }
         let entry = repositoryCatalog.first { $0.registrationID == project.id }
         let remembered = entry.flatMap { selectedWorktrees[$0.id] }
         let requestedDirectory = entry?.worktrees.first(where: { $0.directory == remembered })?.directory ?? project.directory
         isLoadingRepositories = true
-        defer { isLoadingRepositories = false }
+        defer { if projectLoadRequest == request { isLoadingRepositories = false } }
         do {
-            let discovered = [Repository(name: entry?.name ?? project.name, directory: requestedDirectory)]
+            let discovered = try await ProjectDiscovery.repositories(in: WorkspaceProject(id: requestedDirectory, name: entry?.name ?? project.name, directory: requestedDirectory))
             let summaries = try await summaries(for: discovered)
             try Task.checkCancellation()
             guard selectedProjectID == project.id, projectLoadRequest == request else { return }
             repositories = summaries
-            selectedRepositoryID = summaries.first(where: { !$0.changes.isEmpty })?.id ?? summaries.first?.id
+            selectedRepositoryID = summaries.first(where: { $0.directory == requestedDirectory })?.id ?? summaries.first?.id
             projectError = nil
             watcher = RepositoryWatcher(repositories: summaries) { [weak self] in
                 Task { @MainActor [weak self] in self?.scheduleRefresh() }
             }
         } catch is CancellationError { return }
-        catch { projectError = error.localizedDescription }
+        catch { if projectLoadRequest == request { projectError = error.localizedDescription } }
     }
 
     private func summaries(for repositories: [Repository]) async throws -> [Repository] {
@@ -856,7 +866,7 @@ final class WorkspaceStore {
         }
     }
 
-    func refresh() async {
+    func refresh(discoverRepositories: Bool = false) async {
         if browsingProjects, projectOrganization.sorting == "recent" { await refreshProjectActivity(force: true); return }
         guard pendingRepositoryID == nil else { return }
         if refreshing { pendingRefresh = true; return }
@@ -868,10 +878,21 @@ final class WorkspaceStore {
         let projectID = selectedProjectID
         let selectionRequest = repositorySelectionRequest
         do {
-            let summaries = try await summaries(for: repositories)
+            var discovered = repositories
+            if discoverRepositories, let worktree = selectedCatalogWorktree {
+                discovered = try await ProjectDiscovery.repositories(in: WorkspaceProject(id: worktree.id, name: repositoryTitle, directory: worktree.directory))
+            }
+            let summaries = try await summaries(for: discovered)
             try Task.checkCancellation()
             guard projectID == selectedProjectID, selectionRequest == repositorySelectionRequest else { return }
+            let watched = repositories.map { [$0.directory, $0.gitDirectory] }
             repositories = summaries
+            if !summaries.contains(where: { $0.id == selectedRepositoryID }) { selectedRepositoryID = summaries.first?.id }
+            if watched != summaries.map({ [$0.directory, $0.gitDirectory] }) {
+                watcher = RepositoryWatcher(repositories: summaries) { [weak self] in
+                    Task { @MainActor [weak self] in self?.scheduleRefresh() }
+                }
+            }
             refreshVersion += 1
             await loadFiles(); await loadDiff()
             if reviewMode { await validateReview() }

@@ -4,6 +4,37 @@ import DebriefControl
 @testable import Debrief
 
 @Suite(.serialized) @MainActor struct RepositoryCatalogTests {
+    @Test func containedRepositoriesStayInTheirParentWorktreeContext() async throws {
+        let main = try await Fixture(name: "main"), docs = try await Fixture(name: "docs"), plugin = try await Fixture(name: "plugin")
+        for fixture in [main, docs, plugin] { try fixture.write("file.ts", "before\n"); try await fixture.commit() }
+        try FileManager.default.createSymbolicLink(at: main.workspace.appendingPathComponent("docs"), withDestinationURL: docs.workspace)
+        try FileManager.default.createSymbolicLink(at: main.workspace.appendingPathComponent("plugin"), withDestinationURL: plugin.workspace)
+        try main.write("invalid.code-workspace", "malformed workspace")
+        try docs.write("file.ts", "after\n")
+        let store = WorkspaceStore(dataDirectory: main.root.appendingPathComponent("Data"))
+        try await store.openPath(main.workspace.path)
+        let parent = try #require(store.selectedCatalogRepository)
+        #expect(Set(store.repositories.map(\.id)) == Set([main.workspace.path, docs.workspace.path, plugin.workspace.path]))
+        #expect(store.selectedRepositoryID == main.workspace.path)
+        await store.selectRepository(docs.workspace.path)
+        #expect(store.repository?.name == "docs" && store.files.map(\.path) == ["file.ts"])
+        #expect(store.selectedCatalogRepository?.id == parent.id && store.repositoryTitle == "main")
+        #expect(store.selectedCatalogWorktree?.id == main.workspace.path)
+        let sync = await AppControl(store: store, startServer: false).respond(try CLIArguments.parse(["sync", "status"]))
+        #expect(sync.ok && sync.result?["repositoryID"] == .string(docs.workspace.path))
+        await store.refreshRepositoryCatalog(force: true)
+        #expect(store.selectedCatalogRepository?.id == parent.id)
+        let feature = main.root.appendingPathComponent("feature")
+        try await main.git(["worktree", "add", "-b", "feature", feature.path])
+        await store.refreshRepositoryCatalog(force: true)
+        try await store.selectWorktree(feature.path)
+        #expect(store.repositories.map(\.id) == [feature.path])
+        #expect(store.selectedCatalogWorktree?.id == feature.path)
+        try FileManager.default.createSymbolicLink(at: feature.appendingPathComponent("docs"), withDestinationURL: docs.workspace)
+        await store.refresh(discoverRepositories: true)
+        #expect(store.repositories.contains(where: { $0.id == docs.workspace.path }))
+    }
+
     @Test func porcelainPreservesPathsAndWorktreeFlags() {
         let data = Data("worktree /example/main\0HEAD abc\0branch refs/heads/main\0\0worktree /example/feature with\nnewline\0HEAD def\0detached\0locked inspection\0\0worktree /example/removed\0prunable missing\0\0".utf8)
         let trees = GitParsing.worktrees(data)

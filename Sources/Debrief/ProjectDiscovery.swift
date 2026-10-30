@@ -16,7 +16,7 @@ enum ProjectDiscovery {
         let decoder = JSONDecoder()
         decoder.allowsJSON5 = true
         for workspaceURL in children where workspaceURL.pathExtension == "code-workspace" {
-            let workspace = try decoder.decode(Workspace.self, from: Data(contentsOf: workspaceURL))
+            guard let data = try? Data(contentsOf: workspaceURL), let workspace = try? decoder.decode(Workspace.self, from: data) else { continue }
             for folder in workspace.folders {
                 guard let path = folder.path else { continue }
                 let url = URL(fileURLWithPath: path, relativeTo: directory).standardizedFileURL.resolvingSymlinksInPath()

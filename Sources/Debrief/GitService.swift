@@ -1,4 +1,4 @@
-// Read-only Git operations; selected file contents are fetched on demand.
+// Git inspection; explicit remote operations live in RepositorySync.swift.
 import Foundation
 import DebriefControl
 

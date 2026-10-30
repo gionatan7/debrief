@@ -350,7 +350,7 @@ struct ChangedFileRow: View {
             if let statistics, !statistics.isBinary {
                 HStack(spacing: 5) {
                     if let estimate = statistics.buildEstimate {
-                        BuildDeltaBadge(estimate: estimate)
+                        BuildDeltaBadge(estimate: estimate, isMuted: TestFilePath.matches(change.file.path))
                     } else {
                         Text("\(statistics.delta > 0 ? "+" : "")\(statistics.delta)")
                             .foregroundStyle(.secondary)

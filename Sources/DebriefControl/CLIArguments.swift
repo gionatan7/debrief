@@ -25,6 +25,7 @@ public enum CLIArguments {
       [--review-tab diff|screenshots] [--comments true|false]
     debrief navigate next | previous | repositories
     debrief refresh | reveal
+    debrief sync status | fetch | pull | push [--repository WORKTREE_ID]
     debrief reviews list [--repository REPOSITORY_ID | --all true] [--thread THREAD_ID] [--state active|archived|discarded|all] [--offset N] [--limit N]
     debrief reviews archive REVIEW_ID [--expected-revision N] [--commits SHA1,SHA2] [--thread THREAD_ID]
     debrief reviews discard REVIEW_ID [--expected-revision N] [--thread THREAD_ID]
@@ -103,6 +104,8 @@ public enum CLIArguments {
         let specs: [String: (String?, Set<String>)] = [
             "status": (nil, []), "capabilities": (nil, []), "launch": (nil, ["app"]), "quit": (nil, []), "restart": (nil, ["app"]),
             "refresh": (nil, []), "reveal": (nil, []), "install": (nil, ["directory"]),
+            "sync.status": (nil, ["repository"]), "sync.fetch": (nil, ["repository"]),
+            "sync.pull": (nil, ["repository"]), "sync.push": (nil, ["repository"]),
             "repositories.list": (nil, ["offset", "limit"]), "repositories.reload": (nil, []),
             "repositories.open": (nil, ["directory"]), "repositories.select": ("repository", []),
             "repositories.import": (nil, ["file"]), "repositories.update": ("repository", ["directory"]),

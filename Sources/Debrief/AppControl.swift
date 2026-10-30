@@ -21,7 +21,7 @@ import DebriefControl
 
     func respond(_ request: ControlRequest) async -> ControlResponse {
         guard request.version == 1 else { return .failure("Unsupported control protocol version.", code: "version_mismatch") }
-        let reads: Set<String> = ["status", "capabilities", "repositories.list", "groups.list", "worktrees.list", "changes.list", "changes.show", "changes.content", "view.get", "reviews.list", "reviews.files", "reviews.blocks", "reviews.content", "reviews.template", "reviews.proposal", "reviews.evidence", "reviews.patch", "operations.status", "storage.status", "storage.reviews", "context.read"]
+        let reads: Set<String> = ["status", "capabilities", "repositories.list", "groups.list", "worktrees.list", "sync.status", "changes.list", "changes.show", "changes.content", "view.get", "reviews.list", "reviews.files", "reviews.blocks", "reviews.content", "reviews.template", "reviews.proposal", "reviews.evidence", "reviews.patch", "operations.status", "storage.status", "storage.reviews", "context.read"]
         let mutation = !reads.contains(request.operation)
         if mutation && mutating { return .failure("Another control action is in progress. Inspect status and retry.", code: "busy") }
         if mutation { mutating = true }
@@ -127,6 +127,12 @@ import DebriefControl
         case "worktrees.select":
             try await store.selectWorktree(required("worktree"))
             return try viewState()
+        case "sync.status":
+            return try .encode(await GitService.syncState(in: selectedRepository(args["repository"])))
+        case "sync.fetch", "sync.pull", "sync.push":
+            guard let action = RepositorySyncAction(rawValue: String(request.operation.dropFirst(5))) else { throw ControlError("Unknown sync action.") }
+            let repository = try await selectedRepository(args["repository"])
+            return try .encode(await store.synchronizeRepository(action, repository: repository))
         case "changes.list":
             let repository = try await selectedRepository(args["repository"])
             let scope = try comparison(store.comparison)
@@ -141,7 +147,9 @@ import DebriefControl
             if let id = args["repository"] {
                 let repository = try await selectedRepository(id)
                 if store.selectedRepositoryID != repository.id {
-                    if store.repositoryCatalog.contains(where: { $0.worktrees.contains { $0.id == repository.id } }) {
+                    if store.repositories.contains(where: { $0.id == repository.id }) {
+                        await store.selectRepository(repository.id)
+                    } else if store.repositoryCatalog.contains(where: { $0.worktrees.contains { $0.id == repository.id } }) {
                         try await store.selectWorktree(repository.id)
                     } else { try await store.openPath(repository.id) }
                 }
@@ -189,7 +197,7 @@ import DebriefControl
         case "navigate.next", "navigate.previous":
             store.navigate(request.operation == "navigate.next" ? 1 : -1); return try viewState()
         case "navigate.repositories": store.showProjects(); return try viewState()
-        case "refresh": await store.refresh(); await store.reloadReviews(); return try viewState()
+        case "refresh": await store.refresh(discoverRepositories: true); await store.reloadReviews(); return try viewState()
         case "reveal": store.revealFile(); return .object(["requested": .bool(true)])
         case "quit":
             DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(250)) { NSApplication.shared.terminate(nil) }

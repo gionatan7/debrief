@@ -39,6 +39,10 @@ struct Repository: Equatable, Identifiable, Sendable {
     var gitDirectory: String = ""
     var branch = ""
     var head: String?
+    var upstream: String?
+    var ahead = 0
+    var behind = 0
+    var isDetached = false
     var changes: [ChangedFile] = []
     var error: String?
 }

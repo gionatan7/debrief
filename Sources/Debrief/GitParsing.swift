@@ -30,6 +30,10 @@ enum GitParsing {
         var result = repository
         result.changes = []
         result.error = nil
+        result.upstream = nil
+        result.ahead = 0
+        result.behind = 0
+        result.isDetached = false
         var index = 0
         while index < records.count {
             let record = records[index]
@@ -39,6 +43,14 @@ enum GitParsing {
             } else if record.hasPrefix("# branch.oid ") {
                 let oid = String(record.dropFirst(13))
                 result.head = oid == "(initial)" ? nil : oid
+            } else if record.hasPrefix("# branch.upstream ") {
+                result.upstream = String(record.dropFirst(18))
+            } else if record.hasPrefix("# branch.ab ") {
+                let counts = record.dropFirst(12).split(separator: " ")
+                if counts.count == 2 {
+                    result.ahead = Int(counts[0].dropFirst()) ?? 0
+                    result.behind = Int(counts[1].dropFirst()) ?? 0
+                }
             } else if record.hasPrefix("? ") {
                 result.changes.append(ChangedFile(path: String(record.dropFirst(2)), indexStatus: "?", worktreeStatus: "?"))
             } else if let kind = record.first, ["1", "2", "u"].contains(kind) {
@@ -58,7 +70,10 @@ enum GitParsing {
                 result.changes.append(file)
             }
         }
-        if result.branch == "(detached)" { result.branch = String((result.head ?? "detached").prefix(8)) }
+        if result.branch == "(detached)" {
+            result.isDetached = true
+            result.branch = String((result.head ?? "detached").prefix(8))
+        }
         // A staged deletion and an untracked replacement can share the same path.
         var byPath: [String: ChangedFile] = [:]
         for file in result.changes {
