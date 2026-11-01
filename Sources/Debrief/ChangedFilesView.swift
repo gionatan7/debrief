@@ -364,7 +364,7 @@ struct ChangedFileRow: View {
         }
         .frame(height: 24)
         .contentShape(Rectangle())
-        .contextMenu { FileRowContextMenu(path: change.file.path, repositoryDirectory: repositoryDirectory, allowsDiscard: !change.file.isSubmodule) }
+        .contextMenu { FileRowContextMenu(path: change.file.path, repositoryDirectory: repositoryDirectory, comparison: change.comparison, allowsDiscard: !change.file.isSubmodule) }
         .accessibilityElement(children: .combine)
         .accessibilityIdentifier("change-\(change.comparison.rawValue)-\(change.file.path)")
     }
@@ -374,6 +374,7 @@ private struct FileRowContextMenu: View {
     @Environment(WorkspaceStore.self) private var store
     let path: String
     let repositoryDirectory: String?
+    var comparison: Comparison?
     var allowsDiscard = false
     private var url: URL? { repositoryDirectory.map { URL(fileURLWithPath: $0).appendingPathComponent(path).standardizedFileURL } }
 
@@ -390,6 +391,13 @@ private struct FileRowContextMenu: View {
         Button("Copy filename") { copy((path as NSString).lastPathComponent) }
         Button("Copy relative path") { copy(path) }
         Button("Copy full path") { if let url { copy(url.path) } }.disabled(url == nil)
+        if let comparison {
+            Button("Copy Debrief link") {
+                if let repositoryDirectory, let link = DebriefLink.url(worktree: repositoryDirectory, file: path, comparison: comparison, baseline: store.baselineReference) {
+                    copy(link.absoluteString)
+                }
+            }.disabled(repositoryDirectory == nil)
+        }
         Divider()
         if allowsDiscard {
             Button("Discard", role: .destructive) {

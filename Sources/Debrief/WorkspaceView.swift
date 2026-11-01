@@ -74,6 +74,9 @@ struct WorkspaceView: View {
         .alert("File operation failed", isPresented: Binding(get: { store.fileActionError != nil }, set: { if !$0 { store.fileActionError = nil } })) {
             Button("OK") { store.fileActionError = nil }
         } message: { Text(store.fileActionError ?? "") }
+        .alert("Couldn’t open Debrief link", isPresented: Binding(get: { store.deepLinkError != nil }, set: { if !$0 { store.deepLinkError = nil } })) {
+            Button("OK") { store.deepLinkError = nil }
+        } message: { Text(store.deepLinkError ?? "") }
     }
 }
 

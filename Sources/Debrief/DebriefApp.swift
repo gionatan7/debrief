@@ -1,18 +1,31 @@
 // A native, single-window home for reviewing local repository changes.
 import SwiftUI
+import AppKit
+
+@MainActor final class DebriefAppDelegate: NSObject, NSApplicationDelegate {
+    let store: WorkspaceStore
+    private let control: AppControl
+
+    override init() {
+        let store = WorkspaceStore()
+        self.store = store
+        control = AppControl(store: store)
+        super.init()
+    }
+
+    // AppKit delivers external URLs to the existing singleton window, including cold launches.
+    func application(_ application: NSApplication, open urls: [URL]) {
+        for url in urls { store.receiveDeepLink(url) }
+        application.activate()
+    }
+}
 
 @main
 struct DebriefApp: App {
-    @State private var store: WorkspaceStore
-    private let control: AppControl
-
-    init() {
-        let store = WorkspaceStore()
-        _store = State(initialValue: store)
-        control = AppControl(store: store)
-    }
+    @NSApplicationDelegateAdaptor(DebriefAppDelegate.self) private var delegate
 
     var body: some Scene {
+        let store = delegate.store
         Window("Debrief", id: "main") {
             WorkspaceView(store: store)
                 .frame(minWidth: 1040, minHeight: 620)
@@ -36,7 +49,7 @@ struct DebriefApp: App {
             CommandMenu("Review") {
                 Button("Refresh Changes") { Task { await store.refresh() } }
                     .keyboardShortcut("r")
-                Toggle("Collapse Unchanged Regions", isOn: $store.collapseUnchanged)
+                Toggle("Collapse Unchanged Regions", isOn: Binding(get: { store.collapseUnchanged }, set: { store.collapseUnchanged = $0 }))
                 Divider()
                 Button("Next Change") { store.navigate(1) }
                     .keyboardShortcut(.downArrow, modifiers: .option)

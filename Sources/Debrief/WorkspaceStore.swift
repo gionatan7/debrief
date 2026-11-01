@@ -126,6 +126,9 @@ final class WorkspaceStore {
     @ObservationIgnored var reviewRequest = 0
     var ready = false
     var controlError: String?
+    var deepLinkError: String?
+    @ObservationIgnored var pendingDeepLinks: [URL] = []
+    @ObservationIgnored var deepLinkTask: Task<Void, Never>?
     var storageInventory: StorageInventory?
     var storageBusy = false
     var storageError: String?
@@ -414,7 +417,7 @@ final class WorkspaceStore {
     func startup() async {
         if ready || booting { return }
         booting = true
-        defer { booting = false; ready = true }
+        defer { booting = false; ready = true; processPendingDeepLinks() }
         await loadProjects()
         await openProject(); await loadFiles(); await loadDiff(); await reloadReviews()
         browsingProjects = selectedProjectID == nil
