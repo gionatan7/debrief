@@ -27,6 +27,10 @@ final class WorkspaceStore {
     var repositorySyncError: String?
     var syncingRepositoryID: String?
     var syncAction: RepositorySyncAction?
+    var discardedFiles: [DiscardedFile] = []
+    var fileActionInProgress = false
+    var fileActionError: String?
+    @ObservationIgnored let fileDiscardService: FileDiscardService
     @ObservationIgnored var repositorySyncRequest = UUID()
     private(set) var pendingRepositoryID: String?
     @ObservationIgnored private var repositorySelectionTask: Task<Void, Never>?
@@ -169,8 +173,9 @@ final class WorkspaceStore {
         let working: SourceStamp?
     }
 
-    init(dataDirectory: URL = ControlPaths.directory) {
+    init(dataDirectory: URL = ControlPaths.directory, fileDiscardService: FileDiscardService = FileDiscardService()) {
         self.dataDirectory = dataDirectory
+        self.fileDiscardService = fileDiscardService
         reviewLibrary = ReviewLibrary(directory: dataDirectory)
         if let data = try? Data(contentsOf: dataDirectory.appendingPathComponent("preferences.json")),
            let preferences = try? JSONDecoder().decode(Preferences.self, from: data) {

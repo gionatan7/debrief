@@ -122,6 +122,7 @@ extension WorkspaceStore {
 
     @discardableResult func synchronizeRepository(_ action: RepositorySyncAction, repository target: Repository? = nil) async throws -> RepositorySyncState {
         guard syncingRepositoryID == nil else { throw ControlError("A Git remote operation is already in progress.") }
+        guard !fileActionInProgress else { throw ControlError("A file operation is already in progress.") }
         guard let repository = target ?? repository else { throw ControlError("Select a repository first.") }
         let expected = repositorySyncState.flatMap { $0.repositoryID == repository.id ? $0 : nil }
         syncingRepositoryID = repository.id

@@ -364,15 +364,17 @@ struct ChangedFileRow: View {
         }
         .frame(height: 24)
         .contentShape(Rectangle())
-        .contextMenu { FileRowContextMenu(path: change.file.path, repositoryDirectory: repositoryDirectory) }
+        .contextMenu { FileRowContextMenu(path: change.file.path, repositoryDirectory: repositoryDirectory, allowsDiscard: !change.file.isSubmodule) }
         .accessibilityElement(children: .combine)
         .accessibilityIdentifier("change-\(change.comparison.rawValue)-\(change.file.path)")
     }
 }
 
 private struct FileRowContextMenu: View {
+    @Environment(WorkspaceStore.self) private var store
     let path: String
     let repositoryDirectory: String?
+    var allowsDiscard = false
     private var url: URL? { repositoryDirectory.map { URL(fileURLWithPath: $0).appendingPathComponent(path).standardizedFileURL } }
 
     var body: some View {
@@ -388,6 +390,16 @@ private struct FileRowContextMenu: View {
         Button("Copy filename") { copy((path as NSString).lastPathComponent) }
         Button("Copy relative path") { copy(path) }
         Button("Copy full path") { if let url { copy(url.path) } }.disabled(url == nil)
+        Divider()
+        if allowsDiscard {
+            Button("Discard", role: .destructive) {
+                if let repositoryDirectory { Task { await store.discardFile(path: path, repositoryDirectory: repositoryDirectory) } }
+            }
+            .disabled(store.fileActionsDisabled || repositoryDirectory.flatMap { try? FileDiscardService.fileURL(path: path, repositoryDirectory: $0) } == nil)
+            .help("Move the current file on disk to Trash.")
+        }
+        Button(store.undoDiscardTitle) { Task { await store.undoFileDiscard() } }
+            .disabled(!store.canUndoDiscard)
     }
 
     private func copy(_ value: String) {

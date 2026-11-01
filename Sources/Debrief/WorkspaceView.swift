@@ -50,6 +50,7 @@ struct WorkspaceView: View {
         .navigationTitle(store.repositoryTitle)
         .modifier(RepositoryTitleVisibility())
         .environment(\.reviewPalette, palette)
+        .environment(store)
         .preferredColorScheme(store.theme.colorScheme)
         .foregroundStyle(Color(reviewHex: palette.foreground))
         .tint(Color(reviewHex: palette.accent))
@@ -70,6 +71,9 @@ struct WorkspaceView: View {
         }
         .task { await store.startup() }
         .onChange(of: store.browsingProjects) { if store.browsingProjects { columnVisibility = .all } }
+        .alert("File operation failed", isPresented: Binding(get: { store.fileActionError != nil }, set: { if !$0 { store.fileActionError = nil } })) {
+            Button("OK") { store.fileActionError = nil }
+        } message: { Text(store.fileActionError ?? "") }
     }
 }
 

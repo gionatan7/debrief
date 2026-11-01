@@ -28,6 +28,11 @@ struct DebriefApp: App {
                 Button("Reload Repositories") { Task { await store.loadProjects(); await store.selectProject(store.selectedProjectID) } }
                     .keyboardShortcut("r", modifiers: [.command, .shift])
             }
+            CommandGroup(after: .newItem) {
+                Divider()
+                Button(store.undoDiscardTitle) { Task { await store.undoFileDiscard() } }
+                    .disabled(!store.canUndoDiscard)
+            }
             CommandMenu("Review") {
                 Button("Refresh Changes") { Task { await store.refresh() } }
                     .keyboardShortcut("r")

@@ -34,7 +34,7 @@ struct RepositorySyncButton: View {
             .accessibilityLabel("Fetch, pull, or push")
         }
         .buttonStyle(.borderless).controlSize(.small)
-        .disabled(store.repository == nil || store.pendingRepositoryID != nil || store.isLoadingRepositories || store.syncingRepositoryID != nil)
+        .disabled(store.repository == nil || store.pendingRepositoryID != nil || store.isLoadingRepositories || store.syncingRepositoryID != nil || store.fileActionInProgress)
         .task(id: store.repository) { await store.loadRepositorySyncState() }
         .alert("Git operation failed", isPresented: Binding(get: { store.repositorySyncError != nil }, set: { if !$0 { store.repositorySyncError = nil } })) {
             Button("OK") { store.repositorySyncError = nil }
