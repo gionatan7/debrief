@@ -37,6 +37,10 @@ struct WorkspaceView: View {
                 }
                 .padding(.horizontal, 14).frame(height: 46)
                 Divider()
+                if !store.reviewMode && store.comparison.usesBase {
+                    BaseComparisonControls(store: store)
+                    Divider()
+                }
                 Group {
                     if store.reviewMode { ReviewDetail(store: store) }
                     else { DiffPane(store: store) }

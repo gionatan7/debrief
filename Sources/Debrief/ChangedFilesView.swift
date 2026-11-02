@@ -94,17 +94,6 @@ struct ChangedFilesView: View {
             }
             .padding(.leading, 26).padding(.trailing, 10).frame(height: 46)
             Divider()
-            if !store.reviewMode && store.comparison == .baseline {
-                HStack(spacing: 7) {
-                    Image(systemName: "point.topleft.down.to.point.bottomright.curvepath").foregroundStyle(.secondary).frame(width: 16)
-                    TextField("Commit or branch", text: $store.baselineInput)
-                        .textFieldStyle(.plain)
-                        .onSubmit { Task { await store.selectComparison(.baseline, baseline: store.baselineInput) } }
-                    Button("Compare") { Task { await store.selectComparison(.baseline, baseline: store.baselineInput) } }.controlSize(.small)
-                }
-                .padding(.leading, 26).padding(.trailing, 10).padding(.vertical, 12)
-                Divider()
-            }
             List(selection: Binding<FileBrowserSelection?>(get: {
                 if store.reviewMode, let review = store.activeReview, let file = store.selectedReviewFile { return .review(reviewID: review.id, fileID: file.id, proposalID: store.selectedProposalID) }
                 return visibleSelection.map(FileBrowserSelection.change)
@@ -393,7 +382,7 @@ private struct FileRowContextMenu: View {
         Button("Copy full path") { if let url { copy(url.path) } }.disabled(url == nil)
         if let comparison {
             Button("Copy Debrief link") {
-                if let repositoryDirectory, let link = DebriefLink.url(worktree: repositoryDirectory, file: path, comparison: comparison, baseline: store.baselineReference) {
+                if let repositoryDirectory, let link = DebriefLink.url(worktree: repositoryDirectory, file: path, comparison: comparison, baseline: store.baselineReference, includeUncommitted: store.includeUncommitted) {
                     copy(link.absoluteString)
                 }
             }.disabled(repositoryDirectory == nil)

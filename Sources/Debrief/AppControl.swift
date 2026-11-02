@@ -41,6 +41,7 @@ import DebriefControl
 
     private func handle(_ request: ControlRequest) async throws -> JSONValue {
         let args = request.arguments
+        if let value = args["include-uncommitted"], !["true", "false"].contains(value) { throw ControlError("--include-uncommitted must be true or false.") }
         func required(_ name: String) throws -> String {
             guard let value = args[name], !value.isEmpty else { throw ControlError("Missing --\(name) or \(name) ID.") }
             return value
@@ -136,8 +137,10 @@ import DebriefControl
         case "changes.list":
             let repository = try await selectedRepository(args["repository"])
             let scope = try comparison(store.comparison)
-            let baseline = scope == .baseline ? try await GitService.resolve(args["baseline"] ?? store.baselineReference, in: repository) : nil
-            let files = try await GitService.files(in: repository, comparison: scope, baseline: baseline)
+            var reference = args["baseline"] ?? store.baselineReference
+            if args["baseline"] == nil, scope == .branch, store.repository?.id != repository.id || store.comparison != scope { reference = await GitService.defaultComparisonBase(in: repository) }
+            let baseline = try await GitService.comparisonBase(scope, reference: reference, in: repository)
+            let files = try await GitService.files(in: repository, comparison: scope, baseline: baseline, includeUncommitted: args["include-uncommitted"].map { $0 == "true" } ?? (store.repository?.id == repository.id && store.comparison == scope ? store.includeUncommitted : false))
             let rows = ChangeSection.sections(for: files, comparison: scope).flatMap(\.changes).map { ChangeInfo($0) }
             return try page(rows, args: args)
         case "changes.select":
@@ -154,7 +157,7 @@ import DebriefControl
                     } else { try await store.openPath(repository.id) }
                 }
             }
-            if store.comparison != scope || args["baseline"] != nil { await store.selectComparison(scope, baseline: args["baseline"]) }
+            if store.comparison != scope || args["baseline"] != nil || args["include-uncommitted"] != nil { await store.selectComparison(scope, baseline: args["baseline"], includeUncommitted: args["include-uncommitted"].map { $0 == "true" }) }
             guard let change = store.changeSections.flatMap(\.changes).first(where: { $0.file.path == path && $0.comparison == scope }) else { throw ControlError("Change not found. Read changes list and preserve its comparison.") }
             store.reviewMode = false
             await store.selectChange(change.id)
@@ -177,7 +180,7 @@ import DebriefControl
             if let layout = args["layout"], !["split", "unified"].contains(layout) { throw ControlError("Layout must be split or unified.") }
             if let browse = args["browse"], !["changes", "reviews"].contains(browse) { throw ControlError("Browse must be changes or reviews.") }
             if let tab = args["review-tab"], !["diff", "screenshots"].contains(tab) { throw ControlError("Review tab must be diff or screenshots.") }
-            for key in ["tree", "wrap", "collapse", "comments", "exclude-tests", "build"] where args[key] != nil {
+            for key in ["tree", "wrap", "collapse", "comments", "exclude-tests", "build", "include-uncommitted"] where args[key] != nil {
                 guard ["true", "false"].contains(args[key]!) else { throw ControlError("--\(key) must be true or false.") }
             }
             let scope = try comparison(store.comparison)
@@ -190,7 +193,7 @@ import DebriefControl
             if let value = args["exclude-tests"] { store.excludeTestFilesFromLineCounts = value == "true" }
             if let value = args["build"] { store.buildMode = value == "true" }
             if let value = args["filter"] { store.filter = value }
-            if args["comparison"] != nil || args["baseline"] != nil { await store.selectComparison(scope, baseline: args["baseline"]) }
+            if args["comparison"] != nil || args["baseline"] != nil || args["include-uncommitted"] != nil { await store.selectComparison(scope, baseline: args["baseline"], includeUncommitted: args["include-uncommitted"].map { $0 == "true" }) }
             if let value = args["browse"] { await store.setReviewMode(value == "reviews") }
             if let value = args["review-tab"] { store.reviewTab = value }
             return try viewState()
@@ -364,7 +367,7 @@ import DebriefControl
     }
 
     static func comparison(_ value: String) -> Comparison? {
-        switch value { case "combined": .combined; case "staged": .staged; case "unstaged": .unstaged; case "baseline": .baseline; default: nil }
+        switch value { case "combined": .combined; case "staged": .staged; case "unstaged": .unstaged; case "baseline": .baseline; case "branch": .branch; default: nil }
     }
     private func selectedRepository(_ id: String?) async throws -> Repository {
         let target = id ?? store.selectedRepositoryID
@@ -379,7 +382,7 @@ import DebriefControl
                  "tree": .bool(store.fileTree), "wrap": .bool(store.wrap), "collapse": .bool(store.collapseUnchanged),
                  "excludeTests": .bool(store.excludeTestFilesFromLineCounts),
                  "build": .bool(store.buildMode), "excludesTestsFromTotals": .bool(store.excludesTestsFromTotals),
-                 "filter": .string(store.filter), "comparison": .string(store.comparison.controlName), "baseline": .string(store.baselineReference),
+                 "filter": .string(store.filter), "comparison": .string(store.comparison.controlName), "baseline": .string(store.baselineReference), "includeUncommitted": .bool(store.includeUncommitted), "resolvedBase": store.resolvedBaseline.map(JSONValue.string) ?? .null,
                  "reviewID": (store.activeReview?.id).map(JSONValue.string) ?? .null,
                  "currentReviewID": store.currentRepositoryReview.map { .string($0.id) } ?? .null,
                  "historicalReview": .bool(store.viewingHistoricalReview),

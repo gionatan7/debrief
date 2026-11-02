@@ -75,6 +75,9 @@ final class WorkspaceStore {
     var baselineReference = "HEAD~1" {
         didSet { if oldValue != baselineReference { clearSelection() } }
     }
+    var includeUncommitted = false
+    var comparisonPreferences: [String: ComparisonPreference] = [:]
+    @ObservationIgnored var loadedComparisonPreference: String?
     var resolvedBaseline: String?
     var filter = "" {
         didSet { if oldValue != filter { updateVisibleSections() } }
@@ -190,6 +193,7 @@ final class WorkspaceStore {
             projectOrganization = preferences.organization ?? ProjectOrganization()
             excludeTestFilesFromLineCounts = preferences.excludeTestFilesFromLineCounts ?? true
             buildMode = preferences.buildMode ?? false
+            comparisonPreferences = preferences.comparisonPreferences ?? [:]
         }
         let arguments = ProcessInfo.processInfo.arguments
         if let flag = arguments.firstIndex(of: "--repository"), arguments.indices.contains(flag + 1) {
@@ -203,7 +207,7 @@ final class WorkspaceStore {
     var repository: Repository? { repositories.first { $0.id == selectedRepositoryID } }
     var selectedChange: FileChange? { selectedChangeID.flatMap { changesByID[$0] } }
     var selectedFile: ChangedFile? { selectedChange?.file }
-    var fileListKey: String { "\(selectedRepositoryID ?? "")|\(comparison.rawValue)|\(baselineReference)|\(refreshVersion)" }
+    var fileListKey: String { "\(selectedRepositoryID ?? "")|\(comparison.rawValue)|\(baselineReference)|\(includeUncommitted)|\(refreshVersion)" }
     var diffKey: String { "\(fileListKey)|\(selectedChangeID?.comparison.rawValue ?? "")|\(selectedChangeID?.path ?? "")|\(resolvedBaseline ?? "")" }
 
     private func clearSelection() {
@@ -482,7 +486,11 @@ final class WorkspaceStore {
         fileLoadRequest = UUID()
         diffLoadRequest = UUID()
         statisticsTask?.cancel()
-        let projectID = selectedProjectID, scope = comparison, reference = baselineReference, query = filter
+        let preferenceKey = target.directory + "\0" + target.branch
+        let saved = comparisonPreferences[preferenceKey]
+        let projectID = selectedProjectID, query = filter
+        let scope = Comparison.allCases.first { $0.controlName == saved?.mode } ?? .combined
+        let reference = saved?.base ?? "HEAD~1", include = saved?.includeUncommitted ?? false
         let task = Task { [weak self] in
             defer {
                 if let self, self.repositorySelectionRequest == request {
@@ -492,27 +500,32 @@ final class WorkspaceStore {
                 }
             }
             do {
-                let baseline = scope == .baseline ? try await GitService.resolve(reference, in: target) : nil
-                let loaded = try await GitService.files(in: target, comparison: scope, baseline: baseline)
+                let baseline = try await GitService.comparisonBase(scope, reference: reference, in: target)
+                let loaded = try await GitService.files(in: target, comparison: scope, baseline: baseline, includeUncommitted: include)
                 let sections = ChangeSection.sections(for: loaded, comparison: scope)
                 let selected = sections.flatMap(\.changes).first { query.isEmpty || $0.file.path.localizedStandardContains(query) }
                 var preview: DiffDocument?
                 var previewError: String?
                 if let selected {
-                    do { preview = try await GitService.document(selected.file, in: target, comparison: selected.comparison, baseline: baseline) }
+                    do { preview = try await GitService.document(selected.file, in: target, comparison: selected.comparison, baseline: baseline, includeUncommitted: include) }
                     catch is CancellationError { return }
                     catch { previewError = error.localizedDescription }
                 }
                 var statistics: [Comparison: [String: LineChangeStats]] = [:]
                 for section in sections {
                     try Task.checkCancellation()
-                    statistics[section.comparison] = try? await GitService.lineStatistics(in: target, comparison: section.comparison, baseline: baseline, files: section.changes.map(\.file))
+                    statistics[section.comparison] = try? await GitService.lineStatistics(in: target, comparison: section.comparison, baseline: baseline, files: section.changes.map(\.file), includeUncommitted: include)
                 }
                 try Task.checkCancellation()
                 guard let self, self.repositorySelectionRequest == request, self.selectedProjectID == projectID else { return }
                 // No suspension between identity, rows, labels, counts, and preview publication.
                 self.repositorySelectionTask = nil
                 self.selectedRepositoryID = id
+                self.comparison = scope
+                self.baselineReference = reference
+                self.baselineInput = reference
+                self.includeUncommitted = include
+                self.loadedComparisonPreference = preferenceKey
                 self.resolvedBaseline = baseline
                 self.files = loaded
                 self.selectedChangeID = selected?.id
@@ -538,10 +551,14 @@ final class WorkspaceStore {
         await loadDiff()
     }
 
-    func selectComparison(_ value: Comparison, baseline: String? = nil) async {
+    func selectComparison(_ value: Comparison, baseline: String? = nil, includeUncommitted include: Bool? = nil) async {
         reviewMode = false
+        var base = baseline
+        if base == nil, value == .branch, comparison != .branch, let repository { base = await GitService.defaultComparisonBase(in: repository) }
         comparison = value
-        if let baseline { baselineInput = baseline; baselineReference = baseline }
+        if let base { baselineInput = base; baselineReference = base }
+        if let include { includeUncommitted = include }
+        rememberComparisonPreference()
         await loadFiles(); await loadDiff()
     }
 
@@ -909,6 +926,8 @@ final class WorkspaceStore {
     }
 
     func loadFiles() async {
+        restoreComparisonPreference()
+        let include = includeUncommitted
         let loadRequest = UUID()
         fileLoadRequest = loadRequest
         guard let repository else { files = []; selectedChangeID = nil; return }
@@ -917,8 +936,8 @@ final class WorkspaceStore {
         defer { if fileLoadRequest == loadRequest { isLoadingFiles = false } }
         let request = fileListKey
         do {
-            let baseline = comparison == .baseline ? try await GitService.resolve(baselineReference, in: repository) : nil
-            let loaded = try await GitService.files(in: repository, comparison: comparison, baseline: baseline)
+            let baseline = try await GitService.comparisonBase(comparison, reference: baselineReference, in: repository)
+            let loaded = try await GitService.files(in: repository, comparison: comparison, baseline: baseline, includeUncommitted: include)
             try Task.checkCancellation()
             guard fileLoadRequest == loadRequest, request == fileListKey else { return }
             resolvedBaseline = baseline
@@ -932,7 +951,7 @@ final class WorkspaceStore {
                 do {
                     var statistics: [Comparison: [String: LineChangeStats]] = [:]
                     for section in sections {
-                        statistics[section.comparison] = try await GitService.lineStatistics(in: repository, comparison: section.comparison, baseline: baseline, files: section.changes.map(\.file))
+                        statistics[section.comparison] = try await GitService.lineStatistics(in: repository, comparison: section.comparison, baseline: baseline, files: section.changes.map(\.file), includeUncommitted: include)
                         try Task.checkCancellation()
                     }
                     guard let self, self.fileLoadRequest == loadRequest, self.fileListKey == request else { return }
@@ -960,7 +979,7 @@ final class WorkspaceStore {
         }
         let request = diffKey
         let cacheKey = DiffCacheKey(repository: repository.directory, change: change.id,
-                                   revision: change.comparison == .baseline ? resolvedBaseline : repository.head,
+                                   revision: change.comparison.usesBase ? (resolvedBaseline ?? "") + "|" + (includeUncommitted ? "working" : repository.head ?? "") : repository.head,
                                    index: repository.gitDirectory.isEmpty ? nil : SourceStamp(repository.gitDirectory + "/index"),
                                    working: change.comparison == .staged ? nil : SourceStamp(repository.directory + "/" + change.file.path))
         if let cached = documentCache[cacheKey] {
@@ -975,7 +994,7 @@ final class WorkspaceStore {
         diffError = nil
         defer { if diffLoadRequest == loadRequest { isLoadingDiff = false } }
         do {
-            let loaded = try await GitService.document(change.file, in: repository, comparison: change.comparison, baseline: resolvedBaseline)
+            let loaded = try await GitService.document(change.file, in: repository, comparison: change.comparison, baseline: resolvedBaseline, includeUncommitted: includeUncommitted)
             try Task.checkCancellation()
             guard diffLoadRequest == loadRequest, request == diffKey else { return }
             if loaded != document { document = loaded }
@@ -1019,13 +1038,14 @@ final class WorkspaceStore {
         var organization: ProjectOrganization? = nil
         var excludeTestFilesFromLineCounts: Bool? = nil
         var buildMode: Bool? = nil
+        var comparisonPreferences: [String: ComparisonPreference]? = nil
     }
 
     func savePreferences() {
         do {
             try ControlPaths.preparePrivateDirectory(dataDirectory)
             let data = try JSONEncoder().encode(Preferences(theme: theme.rawValue, repositories: manualProjects, repositoryDirectory: preferredProjectDirectory, selectedWorktrees: selectedWorktrees, organization: projectOrganization,
-                                                           excludeTestFilesFromLineCounts: excludeTestFilesFromLineCounts, buildMode: buildMode))
+                                                           excludeTestFilesFromLineCounts: excludeTestFilesFromLineCounts, buildMode: buildMode, comparisonPreferences: comparisonPreferences))
             let destination = dataDirectory.appendingPathComponent("preferences.json")
             let pending = dataDirectory.appendingPathComponent("Pending-preferences-" + UUID().uuidString)
             defer { try? FileManager.default.removeItem(at: pending) }

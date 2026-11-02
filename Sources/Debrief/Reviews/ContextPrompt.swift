@@ -124,8 +124,8 @@ extension WorkspaceStore {
         let selectedID = selectedChangeID
         let current = try await GitService.status(repository)
         let comparison = scope == "file" ? selectedID?.comparison ?? self.comparison : self.comparison
-        let baseline = comparison == .baseline ? try await GitService.resolve(baselineReference, in: current) : nil
-        let files = try await GitService.files(in: current, comparison: comparison, baseline: baseline)
+        let baseline = try await GitService.comparisonBase(comparison, reference: baselineReference, in: current)
+        let files = try await GitService.files(in: current, comparison: comparison, baseline: baseline, includeUncommitted: includeUncommitted)
         var changes = ChangeSection.sections(for: files, comparison: comparison).flatMap(\.changes)
         if scope == "file" { changes = changes.filter { $0.id == selectedID } }
         guard !changes.isEmpty else { throw ControlError("There are no selected changes to copy.") }
@@ -133,7 +133,7 @@ extension WorkspaceStore {
         prompt.append(changes.map { ContextPrompt.quoted($0.file.path) + " [" + $0.comparison.controlName + "]" }.joined(separator: "\n") + "\n\n", limit: 32 * 1024)
         for change in changes.prefix(512) {
             if prompt.remaining < 1024 { prompt.omitRemaining(); break }
-            let document = try await GitService.document(change.file, in: current, comparison: change.comparison, baseline: baseline)
+            let document = try await GitService.document(change.file, in: current, comparison: change.comparison, baseline: baseline, includeUncommitted: includeUncommitted)
             prompt.append("File: \(ContextPrompt.quoted(change.file.path)) [\(change.comparison.controlName), \(change.status)]\n", limit: 8192)
             if let old = change.file.originalPath { prompt.append("Renamed from: \(ContextPrompt.quoted(old))\n") }
             prompt.appendDiff(try await ContextPrompt.hunk(document))

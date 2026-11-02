@@ -15,13 +15,13 @@ public enum CLIArguments {
     debrief worktrees list [--repository REPOSITORY_ID] [--offset N] [--limit N]
     debrief worktrees select WORKTREE_ID
     debrief groups list | add --name NAME | rename GROUP_ID --name NAME | remove GROUP_ID
-    debrief changes list [--repository REPOSITORY_ID] [--comparison combined|staged|unstaged|baseline] [--baseline REF] [--offset N] [--limit N]
-    debrief changes select --path PATH [--repository REPOSITORY_ID] [--comparison staged|unstaged|baseline] [--baseline REF]
+    debrief changes list [--repository REPOSITORY_ID] [--comparison combined|staged|unstaged|baseline|branch] [--baseline REF] [--include-uncommitted true|false] [--offset N] [--limit N]
+    debrief changes select --path PATH [--repository REPOSITORY_ID] [--comparison staged|unstaged|baseline|branch] [--baseline REF] [--include-uncommitted true|false]
     debrief changes show
     debrief changes content --side before|after [--offset N] [--limit N]
     debrief view get
     debrief view set [--theme cobalt2|dark|light|system] [--layout split|unified] [--tree true|false] [--build true|false] [--wrap true|false] [--collapse true|false] [--exclude-tests true|false] [--filter TEXT]
-      [--comparison combined|staged|unstaged|baseline] [--baseline REF] [--browse changes|reviews]
+      [--comparison combined|staged|unstaged|baseline|branch] [--baseline REF] [--include-uncommitted true|false] [--browse changes|reviews]
       [--review-tab diff|screenshots] [--comments true|false]
     debrief navigate next | previous | repositories
     debrief refresh | reveal
@@ -31,7 +31,7 @@ public enum CLIArguments {
     debrief reviews discard REVIEW_ID [--expected-revision N] [--thread THREAD_ID]
     debrief reviews restore REVIEW_ID [--expected-revision N] [--thread THREAD_ID]
     debrief reviews capture --repository REPOSITORY_ID --title TITLE --mutation-id UUID
-      [--comparison combined|staged|unstaged|baseline] [--baseline REF] [--paths-file JSON_FILE | --all true] [--thread THREAD_ID] [--show true|false]
+      [--comparison combined|staged|unstaged|baseline|branch] [--baseline REF] [--paths-file JSON_FILE | --all true] [--thread THREAD_ID] [--show true|false]
     debrief reviews update REVIEW_ID --expected-revision N --mutation-id UUID [--title TITLE] [--paths-file JSON_FILE] [--thread THREAD_ID] [--show true|false]
     debrief reviews scope REVIEW_ID --expected-revision N --mutation-id UUID --blocks-file JSON_FILE [--show true|false]
     debrief reviews show REVIEW_ID [--proposal PROPOSAL_ID] [--file-id FILE_ID]
@@ -113,9 +113,9 @@ public enum CLIArguments {
             "repositories.group": ("repository", ["group"]),
             "worktrees.list": (nil, ["repository", "offset", "limit"]), "worktrees.select": ("worktree", []),
             "groups.list": (nil, []), "groups.add": (nil, ["name"]), "groups.rename": ("group", ["name"]), "groups.remove": ("group", []),
-            "changes.list": (nil, ["repository", "comparison", "baseline", "offset", "limit"]),
-            "changes.select": (nil, ["path", "repository", "comparison", "baseline"]), "changes.show": (nil, []), "changes.content": (nil, ["side", "offset", "limit"]),
-            "view.get": (nil, []), "view.set": (nil, ["theme", "layout", "tree", "build", "wrap", "collapse", "filter", "comparison", "baseline", "browse", "review-tab", "comments", "exclude-tests"]),
+            "changes.list": (nil, ["repository", "comparison", "baseline", "include-uncommitted", "offset", "limit"]),
+            "changes.select": (nil, ["path", "repository", "comparison", "baseline", "include-uncommitted"]), "changes.show": (nil, []), "changes.content": (nil, ["side", "offset", "limit"]),
+            "view.get": (nil, []), "view.set": (nil, ["theme", "layout", "tree", "build", "wrap", "collapse", "filter", "comparison", "baseline", "browse", "review-tab", "comments", "exclude-tests", "include-uncommitted"]),
             "navigate.next": (nil, []), "navigate.previous": (nil, []),
             "navigate.repositories": (nil, []),
             "reviews.list": (nil, ["repository", "all", "offset", "limit", "thread", "state"]),

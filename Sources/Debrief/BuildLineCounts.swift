@@ -105,7 +105,7 @@ extension WorkspaceStore {
         guard buildMode else { buildCountsTask = Task { await buildCounter.release() }; return }
         if !reviewMode, buildLineStatisticsKey == key { buildCountsTask = nil; return }
         let counter = buildCounter, library = reviewLibrary
-        let repository = repository, sections = changeSections, baseline = resolvedBaseline
+        let repository = repository, sections = changeSections, baseline = resolvedBaseline, include = includeUncommitted
         let cached = reviewBuildCounts
         buildCountsTask = Task { [weak self] in
             do {
@@ -137,7 +137,7 @@ extension WorkspaceStore {
                     for section in sections {
                         for change in section.changes {
                             try Task.checkCancellation()
-                            let document = try await GitService.document(change.file, in: repository, comparison: section.comparison, baseline: baseline)
+                            let document = try await GitService.document(change.file, in: repository, comparison: section.comparison, baseline: baseline, includeUncommitted: include)
                             results[section.comparison, default: [:]][change.file.path] = await counter.count(document, oldPath: section.comparison == .unstaged ? nil : change.file.originalPath)
                         }
                     }

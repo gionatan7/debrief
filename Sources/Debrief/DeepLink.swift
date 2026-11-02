@@ -8,6 +8,7 @@ struct DebriefLink: Equatable, Sendable {
     let file: String?
     let comparison: Comparison
     let baseline: String?
+    let includeUncommitted: Bool?
 
     init(_ url: URL) throws {
         guard let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
@@ -17,7 +18,7 @@ struct DebriefLink: Equatable, Sendable {
               components.fragment == nil else { throw ControlError("Expected a debrief://open URL.") }
         var values: [String: String] = [:]
         for item in components.queryItems ?? [] {
-            guard ["repository", "worktree", "file", "comparison", "baseline"].contains(item.name),
+            guard ["repository", "worktree", "file", "comparison", "baseline", "include-uncommitted"].contains(item.name),
                   values[item.name] == nil, let value = item.value, !value.isEmpty, !value.contains("\0") else {
                 throw ControlError("The link contains an invalid or repeated parameter.")
             }
@@ -40,9 +41,11 @@ struct DebriefLink: Equatable, Sendable {
         guard let comparison = Comparison.allCases.first(where: { $0.controlName == scope }) else {
             throw ControlError("Unknown comparison in link.")
         }
-        guard (comparison == .baseline) == (values["baseline"] != nil) else {
+        guard (comparison.usesBase || values["baseline"] == nil), comparison != .baseline || values["baseline"] != nil else {
             throw ControlError("A baseline comparison requires a baseline reference; other comparisons do not use one.")
         }
+        if let value = values["include-uncommitted"], !["true", "false"].contains(value) { throw ControlError("include-uncommitted must be true or false.") }
+        includeUncommitted = values["include-uncommitted"].map { $0 == "true" }
         repository = values["repository"]
         worktree = values["worktree"]
         file = values["file"]
@@ -50,14 +53,15 @@ struct DebriefLink: Equatable, Sendable {
         baseline = values["baseline"]
     }
 
-    static func url(worktree: String, file: String? = nil, comparison: Comparison = .combined, baseline: String? = nil) -> URL? {
+    static func url(worktree: String, file: String? = nil, comparison: Comparison = .combined, baseline: String? = nil, includeUncommitted: Bool = false) -> URL? {
         var components = URLComponents()
         components.scheme = "debrief"
         components.host = "open"
         components.queryItems = [URLQueryItem(name: "worktree", value: worktree)]
         if let file { components.queryItems?.append(URLQueryItem(name: "file", value: file)) }
         components.queryItems?.append(URLQueryItem(name: "comparison", value: comparison.controlName))
-        if comparison == .baseline, let baseline { components.queryItems?.append(URLQueryItem(name: "baseline", value: baseline)) }
+        if comparison.usesBase, let baseline { components.queryItems?.append(URLQueryItem(name: "baseline", value: baseline)) }
+        if comparison.usesBase { components.queryItems?.append(URLQueryItem(name: "include-uncommitted", value: includeUncommitted ? "true" : "false")) }
         return components.url
     }
 }
@@ -106,8 +110,6 @@ extension WorkspaceStore {
 
         if let destination = try await registeredLinkDestination(repository: selector, worktree: worktree) {
             selectedWorktrees[destination.entry.id] = destination.worktree
-            comparison = link.comparison
-            if let baseline = link.baseline { baselineInput = baseline; baselineReference = baseline }
             await selectProject(destination.entry.registrationID)
             if selectedRepositoryID != destination.repository { await selectRepository(destination.repository, activateReview: false) }
             guard selectedRepositoryID == destination.repository else { throw ControlError("The linked repository could not be opened.") }
@@ -121,13 +123,12 @@ extension WorkspaceStore {
                 target = discovered.first { $0.directory == selector || $0.name == selector || URL(fileURLWithPath: $0.directory).lastPathComponent == selector }
             } else { target = discovered.first }
             guard let target else { throw ControlError("No matching Git repository was found in the linked directory.") }
-            comparison = link.comparison
-            if let baseline = link.baseline { baselineInput = baseline; baselineReference = baseline }
             try await openPath(directory)
             if selectedRepositoryID != target.id { await selectRepository(target.id, activateReview: false) }
             guard selectedRepositoryID == target.id else { throw ControlError("The linked repository could not be opened.") }
         }
 
+        await selectComparison(link.comparison, baseline: link.baseline, includeUncommitted: link.includeUncommitted ?? false)
         reviewMode = false
         filter = ""
         if let error = fileError { throw ControlError(error) }

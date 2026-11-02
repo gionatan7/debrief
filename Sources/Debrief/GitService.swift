@@ -12,16 +12,18 @@ enum GitService {
     }
 
     /// Computes one scope in a single Git invocation, with bounded reads for untracked text.
-    static func lineStatistics(in repository: Repository, comparison: Comparison, baseline: String?, files: [ChangedFile]) async throws -> [String: LineChangeStats] {
+    static func lineStatistics(in repository: Repository, comparison: Comparison, baseline: String?, files: [ChangedFile], includeUncommitted: Bool? = nil) async throws -> [String: LineChangeStats] {
         var arguments = ["diff", "--numstat", "-z", "--no-ext-diff", "--no-textconv", "-M"]
         switch comparison {
         case .staged: arguments += ["--cached"]
         case .unstaged: break
         case .combined: if let head = repository.head { arguments += [head] } else { arguments += ["--cached"] }
-        case .baseline: guard let baseline else { return [:] }; arguments += [baseline]
+        case .baseline, .branch:
+            guard let baseline else { return [:] }; arguments += [baseline]
+            if let target = comparisonTarget(comparison, in: repository, includeUncommitted: includeUncommitted) { arguments += [target] }
         }
         var result = GitParsing.lineStatistics(try await checked(repository.directory, arguments + ["--"]))
-        if comparison != .staged {
+        if comparison != .staged, comparisonTarget(comparison, in: repository, includeUncommitted: includeUncommitted) == nil {
             for file in files where file.hasUntrackedContent {
                 try Task.checkCancellation()
                 guard !ImageContent.supports(file.path), let data = try? workingFile(file.path, repository: repository),
@@ -76,23 +78,24 @@ enum GitService {
         return String(decoding: data, as: UTF8.self).trimmingCharacters(in: .newlines)
     }
 
-    static func files(in repository: Repository, comparison: Comparison, baseline: String?) async throws -> [ChangedFile] {
+    static func files(in repository: Repository, comparison: Comparison, baseline: String?, includeUncommitted: Bool? = nil) async throws -> [ChangedFile] {
         switch comparison {
         case .combined: return repository.changes
         case .unstaged: return repository.changes.filter { $0.worktreeStatus != "." }
         case .staged: return repository.changes.filter { $0.indexStatus != "." && !$0.isUntracked }
-        case .baseline:
+        case .baseline, .branch:
             guard let baseline else { return [] }
-            let data = try await checked(repository.directory, ["diff", "--no-ext-diff", "--name-status", "-z", "-M", baseline, "--"])
+            let target = comparisonTarget(comparison, in: repository, includeUncommitted: includeUncommitted)
+            let data = try await checked(repository.directory, ["diff", "--no-ext-diff", "--name-status", "-z", "-M", baseline] + (target.map { [$0] } ?? []) + ["--"])
             var result = GitParsing.changedPaths(data)
             let known = Set(result.map(\.path))
-            result += repository.changes.filter { $0.hasUntrackedContent && !known.contains($0.path) }
+            if target == nil { result += repository.changes.filter { $0.hasUntrackedContent && !known.contains($0.path) } }
             return result.sorted { $0.path.localizedStandardCompare($1.path) == .orderedAscending }
         }
     }
 
     /// Loads Git blobs and working files using Git's symlink and rename semantics.
-    static func document(_ file: ChangedFile, in repository: Repository, comparison: Comparison, baseline: String?, recordDigests: Bool = false) async throws -> DiffDocument {
+    static func document(_ file: ChangedFile, in repository: Repository, comparison: Comparison, baseline: String?, recordDigests: Bool = false, includeUncommitted: Bool? = nil) async throws -> DiffDocument {
         var document = DiffDocument(path: file.path)
         let imageFile = ImageContent.supports(file.path)
         let maximumSize = imageFile ? ImageContent.maximumBytes : maximumFileSize
@@ -106,7 +109,7 @@ enum GitService {
         case .unstaged:
             originalRevision = nil
             document.originalLabel = file.isConflicted ? "Index (ours)" : "Index"
-        case .baseline:
+        case .baseline, .branch:
             originalRevision = baseline
             document.originalLabel = String((baseline ?? "").prefix(8))
         case .combined, .staged:
@@ -115,13 +118,16 @@ enum GitService {
         }
         do {
             let original: Data
-            if (file.isUntracked && comparison != .baseline) || (originalRevision == nil && comparison != .unstaged) {
+            if (file.isUntracked && !comparison.usesBase) || (originalRevision == nil && comparison != .unstaged) {
                 original = Data()
             } else {
                 original = try await blob(originalPath, revision: originalRevision, repository: repository, conflicted: file.isConflicted, maximumSize: maximumSize)
             }
             let modified: Data
-            if comparison == .staged {
+            if let target = comparisonTarget(comparison, in: repository, includeUncommitted: includeUncommitted) {
+                document.modifiedLabel = "HEAD (" + String(target.prefix(8)) + ")"
+                modified = try await blob(file.path, revision: target, repository: repository, conflicted: false, maximumSize: maximumSize)
+            } else if comparison == .staged {
                 document.modifiedLabel = "Index"
                 modified = try await blob(file.path, revision: nil, repository: repository, conflicted: file.isConflicted, maximumSize: maximumSize)
             } else {

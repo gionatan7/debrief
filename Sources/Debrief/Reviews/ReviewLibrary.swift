@@ -75,7 +75,9 @@ actor ReviewLibrary {
         var committed = false
         defer { if !committed { try? FileManager.default.removeItem(at: location) } }
         let repository = try await GitService.status(repository)
-        let resolved = comparison == .baseline ? try await GitService.resolve(baseline ?? "HEAD~1", in: repository) : nil
+        var reference = baseline ?? "HEAD~1"
+        if baseline == nil, comparison == .branch { reference = await GitService.defaultComparisonBase(in: repository) }
+        let resolved = try await GitService.comparisonBase(comparison, reference: reference, in: repository)
         var files = try await GitService.files(in: repository, comparison: comparison, baseline: resolved)
         if let paths {
             let requested = Set(paths)
@@ -86,9 +88,9 @@ actor ReviewLibrary {
         guard files.count <= 512 else { throw ControlError("A review may capture up to 512 files. Use --paths-file with the files authored for this review.") }
         guard !files.contains(where: \.isConflicted) else { throw ControlError("Resolve merge conflicts before capturing commit proposals.") }
         let requestedPaths = Array(Set(files.flatMap { [$0.path, $0.originalPath ?? $0.path] })).sorted()
-        let oldRevision = comparison == .baseline ? resolved : comparison == .unstaged ? nil : repository.head
+        let oldRevision = comparison.usesBase ? resolved : comparison == .unstaged ? nil : repository.head
         let oldModes = try await modes(repository, paths: requestedPaths, revision: oldRevision, index: comparison == .unstaged)
-        let indexModes = comparison == .staged ? try await modes(repository, paths: requestedPaths, revision: nil, index: true) : [:]
+        let indexModes = comparison == .staged || comparison == .branch ? try await modes(repository, paths: requestedPaths, revision: comparison == .branch ? repository.head : nil, index: comparison == .staged) : [:]
         var captured: [ReviewFile] = []
         var bytes = 0
         for file in files {
@@ -105,7 +107,7 @@ actor ReviewLibrary {
             try write(Data(document.modified.utf8), to: folder.appendingPathComponent("after.txt"))
             let oldPath = comparison == .unstaged ? file.path : file.originalPath ?? file.path
             let oldMode = oldModes[oldPath]
-            let newMode = comparison == .staged ? indexModes[file.path] : workingMode(repository.directory + "/" + file.path, submodule: file.isSubmodule)
+            let newMode = (comparison == .staged || comparison == .branch) ? indexModes[file.path] : workingMode(repository.directory + "/" + file.path, submodule: file.isSubmodule)
             let blocks = try await blocks(fileID: fileID, document: document, folder: folder)
             captured.append(ReviewFile(id: fileID, path: file.path, oldPath: oldPath == file.path ? nil : oldPath,
                                       status: FileChange(file: file, comparison: comparison).status, oldMode: oldMode, newMode: newMode,
@@ -337,13 +339,13 @@ actor ReviewLibrary {
         let current = try await GitService.files(in: repository, comparison: comparison, baseline: record.baseline)
         let byPath = Dictionary(uniqueKeysWithValues: current.map { ($0.path, $0) })
         let paths = record.files.flatMap { [$0.path, $0.oldPath ?? $0.path] }
-        let oldModes = try await modes(repository, paths: paths, revision: comparison == .baseline ? record.baseline : repository.head, index: comparison == .unstaged)
-        let newModes = comparison == .staged ? try await modes(repository, paths: paths, revision: nil, index: true) : [:]
+        let oldModes = try await modes(repository, paths: paths, revision: comparison.usesBase ? record.baseline : repository.head, index: comparison == .unstaged)
+        let newModes = comparison == .staged || comparison == .branch ? try await modes(repository, paths: paths, revision: comparison == .branch ? repository.head : nil, index: comparison == .staged) : [:]
         var verified = true
         for file in record.files {
             guard let currentFile = byPath[file.path], currentFile.originalPath == file.oldPath || comparison == .unstaged else { return "stale" }
             let document = try await GitService.document(currentFile, in: repository, comparison: comparison, baseline: record.baseline, recordDigests: true)
-            let newMode = comparison == .staged ? newModes[file.path] : workingMode(record.repository + "/" + file.path, submodule: currentFile.isSubmodule)
+            let newMode = (comparison == .staged || comparison == .branch) ? newModes[file.path] : workingMode(record.repository + "/" + file.path, submodule: currentFile.isSubmodule)
             if oldModes[file.oldPath ?? file.path] != file.oldMode || newMode != file.newMode { return "stale" }
             if file.originalDigest == nil || file.modifiedDigest == nil { verified = false }
             else if document.originalDigest != file.originalDigest || document.modifiedDigest != (file.sourceModifiedDigest ?? file.modifiedDigest) { return "stale" }

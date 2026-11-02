@@ -71,12 +71,14 @@ enum Comparison: String, CaseIterable, Hashable, Identifiable, Sendable {
     case combined = "All changes"
     case unstaged = "Unstaged"
     case staged = "Staged"
+    case branch = "Branch changes"
     case baseline = "Since commit"
 
     var id: String { rawValue }
     var controlName: String {
-        switch self { case .combined: "combined"; case .unstaged: "unstaged"; case .staged: "staged"; case .baseline: "baseline" }
+        switch self { case .combined: "combined"; case .unstaged: "unstaged"; case .staged: "staged"; case .branch: "branch"; case .baseline: "baseline" }
     }
+    var usesBase: Bool { self == .branch || self == .baseline }
 }
 
 /// A path may have separate selectable changes in the index and working tree.
