@@ -90,7 +90,7 @@ struct RepositoryBrowser: View {
                         if value { collapsedRepositories.remove(entry.id) } else { collapsedRepositories.insert(entry.id) }
                     })) {
                         let labels = DirectoryNames.labels(for: entry.worktrees.map(\.directory))
-                        ForEach(entry.worktrees) { tree in
+                        ForEach(store.recentWorktrees(in: entry)) { tree in
                             worktreeRow(tree, title: labels[tree.directory] ?? tree.directory)
                                 .contextMenu {
                                     Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: tree.directory)]) }

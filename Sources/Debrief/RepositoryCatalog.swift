@@ -197,6 +197,7 @@ extension WorkspaceStore {
         }
         repositoryCatalogTask = task
         await task.value
+        await refreshProjectActivity()
     }
 
     func selectCatalogRepository(_ id: String) async throws {

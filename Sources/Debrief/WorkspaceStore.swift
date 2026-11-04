@@ -11,9 +11,11 @@ final class WorkspaceStore {
     @ObservationIgnored var repositoryCatalogTask: Task<Void, Never>?
     @ObservationIgnored var repositoryCatalogSources: [WorkspaceProject] = []
     @ObservationIgnored var repositoryCatalogLoaded: Date?
+    @ObservationIgnored var presentMainWindow: (() -> Void)?
     @ObservationIgnored private var projectLoadRequest = UUID()
     var projectOrganization = ProjectOrganization()
     var projectActivityDates: [String: Date] = [:]
+    var worktreeActivityDates: [String: Date] = [:]
     var isLoadingProjectActivity = false
     @ObservationIgnored var projectActivityTask: Task<Void, Never>?
     @ObservationIgnored var projectActivityRequest = UUID()
@@ -586,6 +588,7 @@ final class WorkspaceStore {
     func reloadReviews(selectCurrent: Bool = false, preferredPath: String? = nil, activateSelection: Bool = true) async {
         do {
             let repositoryID = selectedRepositoryID
+            let previousActivity = reviewSummaries.map { [$0.repository, $0.createdAt] }
             reviewSummaries = try await reviewLibrary.list()
             let summaries = currentRepositoryReviews
             var groups: [ReviewRecord] = []
@@ -600,7 +603,8 @@ final class WorkspaceStore {
             }
             reviewGroups = groups
             if reviewMode { scheduleBuildCounts() }
-            if !booting, browsingProjects, projectOrganization.sorting == "recent" {
+            if !booting, previousActivity != reviewSummaries.map({ [$0.repository, $0.createdAt] }),
+               (browsingProjects && projectOrganization.sorting == "recent") || repositoryCatalog.contains(where: { $0.worktrees.count > 1 }) {
                 invalidateProjectActivity()
                 await refreshProjectActivity()
             }
@@ -910,6 +914,7 @@ final class WorkspaceStore {
             let summaries = try await summaries(for: discovered)
             try Task.checkCancellation()
             guard projectID == selectedProjectID, selectionRequest == repositorySelectionRequest else { return }
+            let headsChanged = repositories.map(\.head) != summaries.map(\.head)
             let watched = repositories.map { [$0.directory, $0.gitDirectory] }
             repositories = summaries
             if !summaries.contains(where: { $0.id == selectedRepositoryID }) { selectedRepositoryID = summaries.first?.id }
@@ -921,6 +926,7 @@ final class WorkspaceStore {
             refreshVersion += 1
             await loadFiles(); await loadDiff()
             if reviewMode { await validateReview() }
+            if headsChanged { invalidateProjectActivity(); await refreshProjectActivity() }
         } catch is CancellationError { }
         catch { projectError = error.localizedDescription }
     }

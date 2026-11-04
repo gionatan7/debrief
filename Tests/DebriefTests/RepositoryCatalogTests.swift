@@ -4,6 +4,42 @@ import DebriefControl
 @testable import Debrief
 
 @Suite(.serialized) @MainActor struct RepositoryCatalogTests {
+    @Test func worktreesUseLatestReviewOrCommitRegardlessOfRepositorySorting() async throws {
+        let fixture = try await Fixture()
+        let older = fixture.root.appendingPathComponent("older"), newer = fixture.root.appendingPathComponent("newer")
+        try fixture.write("file.ts", "main\n")
+        try await fixture.git(["add", "file.ts"])
+        let initial = try await CommandRunner.run("/usr/bin/env", ["GIT_AUTHOR_DATE=2000-01-01T00:00:00Z", "GIT_COMMITTER_DATE=2000-01-01T00:00:00Z", "/usr/bin/git", "-C", fixture.workspace.path, "commit", "-m", "Fixture"])
+        #expect(initial.status == 0)
+        for (tree, date) in [(older, "2010-01-01T00:00:00Z"), (newer, "2020-01-01T00:00:00Z")] {
+            try await fixture.git(["worktree", "add", "-b", tree.lastPathComponent, tree.path])
+            try Data((tree.lastPathComponent + "\n").utf8).write(to: tree.appendingPathComponent("file.ts"))
+            try await fixture.git(["-C", tree.path, "add", "file.ts"])
+            let commit = try await CommandRunner.run("/usr/bin/env", ["GIT_AUTHOR_DATE=" + date, "GIT_COMMITTER_DATE=" + date, "/usr/bin/git", "-C", tree.path, "commit", "-m", "Fixture"])
+            #expect(commit.status == 0)
+        }
+        let store = WorkspaceStore(dataDirectory: fixture.root.appendingPathComponent("Data"))
+        try await store.openPath(fixture.workspace.path)
+        let family = try #require(store.repositoryCatalog.first)
+        #expect(store.projectOrganization.sorting == "manual")
+        #expect(store.recentWorktrees(in: family).map(\.directory) == [newer.path, older.path, fixture.workspace.path])
+        #expect(family.directory == fixture.workspace.path && family.worktrees.first?.isMain == true)
+        try Data("reviewed\n".utf8).write(to: older.appendingPathComponent("file.ts"))
+        let review = try await store.reviewLibrary.capture(repository: Repository(name: "older", directory: older.path), comparison: .combined, baseline: nil, title: "Worktree review", paths: nil, mutationID: UUID().uuidString)
+        await store.reloadReviews()
+        #expect(store.recentWorktrees(in: family).first?.directory == older.path)
+        #expect(store.worktreeActivityDates[older.path] == ISO8601DateFormatter().date(from: review.createdAt))
+        try Data("new commit\n".utf8).write(to: newer.appendingPathComponent("file.ts"))
+        try await fixture.git(["-C", newer.path, "add", "file.ts"])
+        let commit = try await CommandRunner.run("/usr/bin/env", ["GIT_AUTHOR_DATE=2090-01-01T00:00:00Z", "GIT_COMMITTER_DATE=2090-01-01T00:00:00Z", "/usr/bin/git", "-C", newer.path, "commit", "-m", "Fixture"])
+        #expect(commit.status == 0)
+        await store.refreshProjectActivity(force: true)
+        #expect(store.recentWorktrees(in: family).first?.directory == newer.path)
+        #expect(store.repository?.directory == fixture.workspace.path, "Sorting must preserve the selected checkout")
+        store.worktreeActivityDates = [:]
+        #expect(store.recentWorktrees(in: family).map(\.directory) == family.worktrees.map(\.directory).sorted { $0.localizedStandardCompare($1) == .orderedAscending })
+    }
+
     @Test func containedRepositoriesStayInTheirParentWorktreeContext() async throws {
         let main = try await Fixture(name: "main"), docs = try await Fixture(name: "docs"), plugin = try await Fixture(name: "plugin")
         for fixture in [main, docs, plugin] { try fixture.write("file.ts", "before\n"); try await fixture.commit() }

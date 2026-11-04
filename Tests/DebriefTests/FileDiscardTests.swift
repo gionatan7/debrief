@@ -14,7 +14,7 @@ import DebriefControl
         })
     }
 
-    @Test func discardAndUndoPreserveWorkingContentsAndStaging() async throws {
+    @Test func discardRestoresCommittedContentsAndUndoRestoresWorkingContentsAndStaging() async throws {
         let fixture = try await Fixture()
         try fixture.write("src/file.txt", "original\n"); try await fixture.commit()
         try fixture.write("src/file.txt", "staged\n"); try await fixture.git(["add", "src/file.txt"])
@@ -22,9 +22,9 @@ import DebriefControl
         let index = try await fixture.git(["ls-files", "--stage", "-z"])
         let trash = service(fixture)
         let file = try await trash.discard(path: "src/file.txt", repositoryDirectory: fixture.workspace.path)
-        #expect(!FileManager.default.fileExists(atPath: file.original.path))
-        #expect(try String(contentsOf: file.trashed, encoding: .utf8) == "working\n")
-        #expect(try await fixture.git(["ls-files", "--stage", "-z"]) == index)
+        #expect(try String(contentsOf: file.original, encoding: .utf8) == "original\n")
+        #expect(try String(contentsOf: #require(file.trashed), encoding: .utf8) == "working\n")
+        #expect(try await fixture.git(["diff", "--cached", "--name-only"]).isEmpty)
         try await trash.restore(file)
         #expect(try String(contentsOf: file.original, encoding: .utf8) == "working\n")
         #expect(try await fixture.git(["ls-files", "--stage", "-z"]) == index)
@@ -39,13 +39,89 @@ import DebriefControl
         let trash = service(fixture)
         let file = try await trash.discard(path: "link.txt", repositoryDirectory: fixture.workspace.path)
         #expect(try String(contentsOf: target, encoding: .utf8) == "kept\n")
-        #expect(try FileManager.default.destinationOfSymbolicLink(atPath: file.trashed.path) == target.path)
+        #expect(try FileManager.default.destinationOfSymbolicLink(atPath: #require(file.trashed).path) == target.path)
         try await trash.restore(file)
         #expect(try FileManager.default.destinationOfSymbolicLink(atPath: link.path) == target.path)
         try FileManager.default.createSymbolicLink(atPath: fixture.workspace.appendingPathComponent("broken.txt").path, withDestinationPath: "missing.txt")
         let broken = try await trash.discard(path: "broken.txt", repositoryDirectory: fixture.workspace.path)
         try await trash.restore(broken)
         #expect(try FileManager.default.destinationOfSymbolicLink(atPath: broken.original.path) == "missing.txt")
+    }
+
+    @Test func addedAndDeletedFilesRestoreTheirCommittedPresenceAndCanBeUndone() async throws {
+        let fixture = try await Fixture()
+        try fixture.write("deleted.txt", "committed\n"); try await fixture.commit()
+        try await fixture.git(["rm", "deleted.txt"])
+        try fixture.write("added.txt", "staged\n"); try await fixture.git(["add", "added.txt"])
+        try fixture.write("added.txt", "working\n")
+        let index = try await fixture.git(["ls-files", "--stage", "-z"])
+        let trash = service(fixture)
+        let deleted = try await trash.discard(path: "deleted.txt", repositoryDirectory: fixture.workspace.path)
+        #expect(deleted.trashed == nil)
+        #expect(try String(contentsOf: deleted.original, encoding: .utf8) == "committed\n")
+        let added = try await trash.discard(path: "added.txt", repositoryDirectory: fixture.workspace.path)
+        #expect(!FileManager.default.fileExists(atPath: added.original.path))
+        #expect(try await fixture.git(["status", "--porcelain"]).isEmpty)
+        try await trash.restore(added)
+        try await trash.restore(deleted)
+        #expect(!FileManager.default.fileExists(atPath: deleted.original.path))
+        #expect(try String(contentsOf: added.original, encoding: .utf8) == "working\n")
+        #expect(try await fixture.git(["ls-files", "--stage", "-z"]) == index)
+    }
+
+    @Test func renamedLiteralPathsAndUnrelatedStagingSurviveUndo() async throws {
+        let fixture = try await Fixture()
+        let old = "old file\n.txt", new = ":(glob)new[*].txt"
+        try fixture.write(old, "committed\n")
+        try fixture.write("other.txt", "before\n"); try await fixture.commit()
+        try await fixture.git(["--literal-pathspecs", "mv", "--", old, new])
+        try fixture.write(new, "working\n")
+        let trash = service(fixture)
+        let renamed = try await trash.discard(path: new, originalPath: old, repositoryDirectory: fixture.workspace.path)
+        #expect(try String(contentsOf: fixture.workspace.appendingPathComponent(old), encoding: .utf8) == "committed\n")
+        #expect(!FileManager.default.fileExists(atPath: renamed.original.path))
+        #expect(try await fixture.git(["status", "--porcelain"]).isEmpty)
+        try fixture.write("other.txt", "unrelated staged\n"); try await fixture.git(["add", "other.txt"])
+        let unrelated = try await fixture.git(["ls-files", "--stage", "-z", "--", "other.txt"])
+        try await trash.restore(renamed)
+        #expect(!FileManager.default.fileExists(atPath: fixture.workspace.appendingPathComponent(old).path))
+        #expect(try String(contentsOf: renamed.original, encoding: .utf8) == "working\n")
+        #expect(try await fixture.git(["--literal-pathspecs", "show", ":" + new]) == Data("committed\n".utf8))
+        #expect(try await fixture.git(["ls-files", "--stage", "-z", "--", "other.txt"]) == unrelated)
+    }
+
+    @Test func undoProtectsNewWorkingAndStagedChanges() async throws {
+        let fixture = try await Fixture()
+        try fixture.write("file.txt", "committed\n"); try await fixture.commit()
+        try fixture.write("file.txt", "discarded\n")
+        let trash = service(fixture)
+        let file = try await trash.discard(path: "file.txt", repositoryDirectory: fixture.workspace.path)
+        try fixture.write("file.txt", "new work\n")
+        await #expect(throws: (any Error).self) { try await trash.restore(file) }
+        #expect(try String(contentsOf: file.original, encoding: .utf8) == "new work\n")
+        try await fixture.git(["add", "file.txt"])
+        try fixture.write("file.txt", "committed\n")
+        await #expect(throws: (any Error).self) { try await trash.restore(file) }
+        #expect(try await fixture.git(["show", ":file.txt"]) == Data("new work\n".utf8))
+        #expect(try String(contentsOf: #require(file.trashed), encoding: .utf8) == "discarded\n")
+    }
+
+    @Test func aLockedIndexKeepsTheSavedVersionUndoable() async throws {
+        let fixture = try await Fixture()
+        try fixture.write("file.txt", "committed\n"); try await fixture.commit()
+        try fixture.write("file.txt", "staged\n"); try await fixture.git(["add", "file.txt"])
+        try fixture.write("file.txt", "working\n")
+        let store = WorkspaceStore(dataDirectory: fixture.root.appendingPathComponent("Data"), fileDiscardService: service(fixture))
+        try await store.openPath(fixture.workspace.path)
+        let lock = fixture.root.appendingPathComponent("metadata/index.lock")
+        try Data().write(to: lock)
+        await store.discardFile(path: "file.txt", repositoryDirectory: fixture.workspace.path)
+        #expect(store.fileActionError != nil && store.canUndoDiscard)
+        try FileManager.default.removeItem(at: lock)
+        await store.undoFileDiscard()
+        #expect(store.fileActionError == nil && !store.canUndoDiscard)
+        #expect(try String(contentsOf: fixture.workspace.appendingPathComponent("file.txt"), encoding: .utf8) == "working\n")
+        #expect(try await fixture.git(["show", ":file.txt"]) == Data("staged\n".utf8))
     }
 
     @Test func directoriesMetadataAndEscapingPathsAreRejected() async throws {
@@ -69,7 +145,7 @@ import DebriefControl
         try fixture.write("folder/file.txt", "replacement\n")
         await #expect(throws: (any Error).self) { try await trash.restore(file) }
         #expect(try String(contentsOf: file.original, encoding: .utf8) == "replacement\n")
-        #expect(try String(contentsOf: file.trashed, encoding: .utf8) == "original\n")
+        #expect(try String(contentsOf: #require(file.trashed), encoding: .utf8) == "original\n")
         try FileManager.default.removeItem(at: file.original.deletingLastPathComponent())
         try await trash.restore(file)
         #expect(try String(contentsOf: file.original, encoding: .utf8) == "original\n")
@@ -78,7 +154,7 @@ import DebriefControl
         try FileManager.default.createSymbolicLink(at: again.original.deletingLastPathComponent(), withDestinationURL: fixture.root)
         await #expect(throws: (any Error).self) { try await trash.restore(again) }
         #expect(!FileManager.default.fileExists(atPath: fixture.root.appendingPathComponent("file.txt").path))
-        #expect(FileManager.default.fileExists(atPath: again.trashed.path))
+        #expect(FileManager.default.fileExists(atPath: try #require(again.trashed).path))
     }
 
     @Test func undoHistorySurvivesRepositorySwitchesAndFailedRestoration() async throws {

@@ -164,7 +164,7 @@ private struct WorkspaceSidebar: View {
                         Picker("Worktree", selection: Binding(get: { store.selectedCatalogWorktree?.id ?? entry.directory }, set: { value in
                             Task { do { try await store.selectWorktree(value) } catch { store.projectError = error.localizedDescription } }
                         })) {
-                            ForEach(entry.worktrees) { tree in
+                            ForEach(store.recentWorktrees(in: entry)) { tree in
                                 Text("\(labels[tree.directory] ?? tree.directory) · \(tree.branch.isEmpty ? "detached" : tree.branch)").tag(tree.id)
                             }
                         }

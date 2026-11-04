@@ -353,7 +353,7 @@ struct ChangedFileRow: View {
         }
         .frame(height: 24)
         .contentShape(Rectangle())
-        .contextMenu { FileRowContextMenu(path: change.file.path, repositoryDirectory: repositoryDirectory, comparison: change.comparison, allowsDiscard: !change.file.isSubmodule) }
+        .contextMenu { FileRowContextMenu(path: change.file.path, repositoryDirectory: repositoryDirectory, comparison: change.comparison, allowsDiscard: !change.file.isSubmodule, originalPath: change.file.indexStatus == "R" || change.file.worktreeStatus == "R" ? change.file.originalPath : nil) }
         .accessibilityElement(children: .combine)
         .accessibilityIdentifier("change-\(change.comparison.rawValue)-\(change.file.path)")
     }
@@ -365,6 +365,7 @@ private struct FileRowContextMenu: View {
     let repositoryDirectory: String?
     var comparison: Comparison?
     var allowsDiscard = false
+    var originalPath: String?
     private var url: URL? { repositoryDirectory.map { URL(fileURLWithPath: $0).appendingPathComponent(path).standardizedFileURL } }
 
     var body: some View {
@@ -389,11 +390,11 @@ private struct FileRowContextMenu: View {
         }
         Divider()
         if allowsDiscard {
-            Button("Discard", role: .destructive) {
-                if let repositoryDirectory { Task { await store.discardFile(path: path, repositoryDirectory: repositoryDirectory) } }
+            Button("Discard changes", role: .destructive) {
+                if let repositoryDirectory { Task { await store.discardFile(path: path, originalPath: originalPath, repositoryDirectory: repositoryDirectory) } }
             }
-            .disabled(store.fileActionsDisabled || repositoryDirectory.flatMap { try? FileDiscardService.fileURL(path: path, repositoryDirectory: $0) } == nil)
-            .help("Move the current file on disk to Trash.")
+            .disabled(store.fileActionsDisabled || repositoryDirectory.flatMap { try? FileDiscardService.fileURL(path: path, repositoryDirectory: $0, allowMissing: true) } == nil)
+            .help("Move the current version to Trash and restore the committed version, including staging. Undo restores both.")
         }
         Button(store.undoDiscardTitle) { Task { await store.undoFileDiscard() } }
             .disabled(!store.canUndoDiscard)

@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 import DebriefControl
+import OSLog
 
 @MainActor final class AppControl {
     private let store: WorkspaceStore
@@ -28,6 +29,10 @@ import DebriefControl
         defer { if mutation { mutating = false } }
         do {
             let result = try await handle(request)
+            if ["repositories.open", "repositories.select", "worktrees.select", "changes.select", "view.set", "navigate.next", "navigate.previous", "navigate.repositories", "reviews.show", "reviews.focus", "reviews.next-comment", "reviews.previous-comment"].contains(request.operation)
+                || (["reviews.capture", "reviews.update", "reviews.scope"].contains(request.operation) && request.arguments["show"] != "false") {
+                store.presentMainWindow?()
+            }
             let failures = result["errors"] ?? result["cleanup"]?["errors"]
             if case .array(let errors) = failures, !errors.isEmpty {
                 var response = ControlResponse.failure("Cleanup was incomplete. Inspect result.errors or result.cleanup.errors.", code: "cleanup_incomplete")
@@ -203,6 +208,7 @@ import DebriefControl
         case "refresh": await store.refresh(discoverRepositories: true); await store.reloadReviews(); return try viewState()
         case "reveal": store.revealFile(); return .object(["requested": .bool(true)])
         case "quit":
+            Logger(subsystem: "dev.gionatan.debrief", category: "lifecycle").notice("Quit requested through the local control API")
             DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(250)) { NSApplication.shared.terminate(nil) }
             return .object(["state": .string("quit_requested")])
         case "reviews.list":

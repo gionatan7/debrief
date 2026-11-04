@@ -14,6 +14,16 @@ struct ProjectOrganization: Codable, Equatable, Sendable {
 }
 
 extension WorkspaceStore {
+    func recentWorktrees(in entry: RepositoryCatalogEntry) -> [RepositoryWorktree] {
+        entry.worktrees.sorted { left, right in
+            let lhs = worktreeActivityDates[left.directory] ?? .distantPast
+            let rhs = worktreeActivityDates[right.directory] ?? .distantPast
+            if lhs != rhs { return lhs > rhs }
+            let order = left.directory.localizedStandardCompare(right.directory)
+            return order == .orderedSame ? left.directory < right.directory : order == .orderedAscending
+        }
+    }
+
     func organizedProjects(groupID: String? = nil, all: Bool = false) -> [WorkspaceProject] {
         let names = Dictionary(uniqueKeysWithValues: repositoryCatalog.map { ($0.registrationID, $0.name) })
         let ranks = projectOrganization.order.enumerated().reduce(into: [String: Int]()) { $0[$1.element] = $1.offset }
@@ -98,9 +108,9 @@ extension WorkspaceStore {
         isLoadingProjectActivity = false
     }
 
-    /// Reads activity only for Recent sorting, in one bounded scan, then publishes the ordering once.
+    /// Reads repository and worktree activity in one cached scan, then publishes both orderings together.
     func refreshProjectActivity(force: Bool = false) async {
-        guard projectOrganization.sorting == "recent" else { return }
+        guard projectOrganization.sorting == "recent" || repositoryCatalog.contains(where: { $0.worktrees.count > 1 }) else { return }
         if let task = projectActivityTask { await task.value; return }
         let catalog = projects
         let families = repositoryCatalog
@@ -120,6 +130,7 @@ extension WorkspaceStore {
             let formatter = ISO8601DateFormatter()
             let reviewDates = reviews.compactMap { review in formatter.date(from: review.createdAt).map { (review.repository, $0) } }
             var dates: [String: Date] = [:]
+            var treeDates: [String: Date] = [:]
             for project in catalog {
                 guard !Task.isCancelled else { return }
                 let repositories: [Repository]
@@ -128,14 +139,25 @@ extension WorkspaceStore {
                 } else { repositories = (try? await ProjectDiscovery.repositories(in: project)) ?? [] }
                 let roots = Set(repositories.map(\.directory))
                 var newest = reviewDates.filter { roots.contains($0.0) || $0.0 == project.directory || $0.0.hasPrefix(project.directory + "/") }.map(\.1).max()
+                var treeReviews: [String: Date] = [:]
+                for (path, date) in reviewDates {
+                    // A review in a nested worktree belongs to the most specific checkout.
+                    if let root = roots.filter({ path == $0 || path.hasPrefix($0 + "/") }).max(by: { $0.count < $1.count }) {
+                        treeReviews[root] = max(treeReviews[root] ?? .distantPast, date)
+                    }
+                }
                 for repository in repositories {
                     guard !Task.isCancelled else { return }
-                    if let commit = try? await GitService.lastCommitDate(in: repository), newest == nil || commit > newest! { newest = commit }
+                    var activity = treeReviews[repository.directory]
+                    if let commit = try? await GitService.lastCommitDate(in: repository), activity == nil || commit > activity! { activity = commit }
+                    treeDates[repository.directory] = activity
+                    if let activity, newest == nil || activity > newest! { newest = activity }
                 }
                 dates[project.directory] = newest
             }
             guard !Task.isCancelled, let self, self.projectActivityRequest == request, self.projects == catalog else { return }
             self.projectActivityDates = dates
+            self.worktreeActivityDates = treeDates
             self.projectActivityCatalog = catalog
             self.projectActivityLoaded = Date()
         }

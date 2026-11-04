@@ -10,6 +10,8 @@ import DebriefControl
         try await fixture.commit()
         try fixture.write("file.ts", "const value = 2;\n")
         let store = WorkspaceStore(dataDirectory: fixture.root.appendingPathComponent("Data"))
+        var presentations = 0
+        store.presentMainWindow = { presentations += 1 }
         let control = AppControl(store: store, startServer: false)
         let opened = await control.respond(ControlRequest("repositories.open", ["directory": fixture.workspace.path]))
         #expect(opened.ok)
@@ -21,6 +23,7 @@ import DebriefControl
         #expect(store.document?.modified == "const value = 2;\n")
         let content = await control.respond(ControlRequest("changes.content", ["side": "after"]))
         #expect(content.result?["text"] == .string("const value = 2;\n"))
+        #expect(presentations == 2, "Opening and selecting reveal the window; reading content leaves it alone")
         let reviews = try await store.reviewLibrary.list()
         #expect(reviews.isEmpty)
     }
@@ -32,6 +35,8 @@ import DebriefControl
         try fixture.write("file.ts", original.replacingOccurrences(of: "line 3\n", with: "first edit\n").replacingOccurrences(of: "line 77\n", with: "last edit\n"))
         let sourceStatus = try await fixture.git(["status", "--porcelain=v1"])
         let store = WorkspaceStore(dataDirectory: fixture.root.appendingPathComponent("Data"))
+        var presentations = 0
+        store.presentMainWindow = { presentations += 1 }
         let repository = try await fixture.repository()
         store.repositories = [repository]; store.selectedRepositoryID = repository.id
         let control = AppControl(store: store, startServer: false)
@@ -39,6 +44,7 @@ import DebriefControl
         try JSONEncoder().encode(["file.ts"]).write(to: paths)
         let opened = await control.respond(ControlRequest("reviews.capture", ["repository": repository.id, "title": "Progressive review", "thread": "chat-a", "paths-file": paths.path, "mutation-id": UUID().uuidString, "show": "true"]))
         #expect(opened.ok && store.reviewMode && store.reviewDocument?.modified.contains("last edit") == true)
+        #expect(presentations == 1)
         let record = try #require(store.activeReview)
         #expect(record.proposals.isEmpty && record.explanations.isEmpty && record.evidence.isEmpty)
         #expect(store.reviewValidation == nil && store.reviewError == nil)
@@ -61,6 +67,7 @@ import DebriefControl
             proposals: [proposal], explanations: [], merge: true)).write(to: input)
         let proposed = await control.respond(ControlRequest("reviews.submit", ["file": input.path]))
         #expect(proposed.ok && store.activeReview?.proposals == [proposal])
+        #expect(presentations == 1, "Publishing notes keeps the reader's current window focus")
         #expect(store.reviewDocument == document && store.selectedReviewBlockID == blocks[1].id && store.reviewFocusRequest == focusRequest)
         try await store.showReview(record.id, proposalID: proposal.id, validate: false)
         store.selectReviewBlock(blocks[1].id)
