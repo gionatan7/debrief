@@ -26,8 +26,9 @@ struct ChangedFilesView: View {
     @State private var disclosure = FileBrowserDisclosureState()
     @State private var folderIDs: Set<ChangeTreeNode.ID> = []
     @State private var treeRepositoryID: String?
-    @State private var reviewFolderAction = 0
-    @State private var reviewFoldersExpanded = false
+    @State private var reviewDisclosureAction = 0
+    @State private var expandReviewItems = false
+    @State private var collapsedReviewGroups: Set<String> = []
 
     private var sections: [ChangeSection] {
         guard store.reviewMode else { return store.visibleSections }
@@ -48,7 +49,10 @@ struct ChangedFilesView: View {
         } : store.visibleFiles.count
     }
 
-    private var foldersCollapsed: Bool { store.reviewMode ? !reviewFoldersExpanded : disclosure.expandedFolders.isDisjoint(with: folderIDs) }
+    private var allCollapsed: Bool {
+        store.reviewMode ? store.reviewGroups.allSatisfy { collapsedReviewGroups.contains($0.groupID) }
+            : disclosure.expandedFolders.isDisjoint(with: folderIDs)
+    }
 
     private var stagedPaths: Set<String> {
         Set(store.changeSections.first { $0.comparison == .staged }?.changes.map { $0.file.path } ?? [])
@@ -66,21 +70,6 @@ struct ChangedFilesView: View {
                         .buttonStyle(.plain).foregroundStyle(.secondary)
                         .accessibilityLabel("Clear file filter")
                 }
-                if store.fileTree {
-                    Button {
-                        if store.reviewMode { reviewFoldersExpanded.toggle(); reviewFolderAction += 1 }
-                        else if disclosure.expandedFolders.isDisjoint(with: folderIDs) { disclosure.expandedFolders.formUnion(folderIDs) }
-                        else { disclosure.expandedFolders.subtract(folderIDs) }
-                    } label: {
-                        Image(systemName: foldersCollapsed ? "rectangle.expand.vertical" : "rectangle.compress.vertical")
-                            .frame(width: 26, height: 22)
-                    }
-                    .buttonStyle(.plain).foregroundStyle(.secondary)
-                    .help(foldersCollapsed ? "Expand all folders" : "Collapse all folders")
-                    .accessibilityLabel(foldersCollapsed ? "Expand all folders" : "Collapse all folders")
-                    .accessibilityIdentifier("toggle-all-file-folders")
-                    .disabled(store.reviewMode ? !store.reviewGroups.contains { $0.files.contains { $0.path.contains("/") } } : folderIDs.isEmpty)
-                }
                 Toggle(isOn: $store.fileTree) { Image(systemName: "list.bullet.indent") }
                     .toggleStyle(IconToggleStyle())
                     .help(store.fileTree ? "Show files as list" : "Show files as tree")
@@ -91,6 +80,19 @@ struct ChangedFilesView: View {
                     .help("Build mode: estimate code lines without supported-language comments, blank lines or TypeScript types. Totals exclude tests.")
                     .accessibilityLabel("Build mode")
                     .accessibilityIdentifier("toggle-build-mode")
+                BrowserDisclosureButton(isCollapsed: allCollapsed,
+                    isEnabled: store.reviewMode ? !store.reviewGroups.isEmpty : store.fileTree && !folderIDs.isEmpty,
+                    identifier: "toggle-all-file-folders",
+                    disabledHelp: store.fileTree ? "No folders to expand or collapse" : "Staged and Changes collapse independently") {
+                    if store.reviewMode {
+                        expandReviewItems = allCollapsed
+                        let groups = Set(store.reviewGroups.map(\.groupID))
+                        if expandReviewItems { collapsedReviewGroups.subtract(groups) }
+                        else { collapsedReviewGroups.formUnion(groups) }
+                        reviewDisclosureAction += 1
+                    } else if allCollapsed { disclosure.expandedFolders.formUnion(folderIDs) }
+                    else { disclosure.expandedFolders.subtract(folderIDs) }
+                }
             }
             .padding(.leading, 26).padding(.trailing, 10).frame(height: 46)
             Divider()
@@ -113,7 +115,10 @@ struct ChangedFilesView: View {
             })) {
                 if store.reviewMode {
                     ForEach(store.reviewGroups, id: \.groupID) { review in
-                        ReviewFileGroup(store: store, review: review, folderAction: reviewFolderAction, expandFolders: reviewFoldersExpanded)
+                        ReviewFileGroup(store: store, review: review,
+                            collapsed: Binding(get: { collapsedReviewGroups.contains(review.groupID) }, set: { value in
+                                if value { collapsedReviewGroups.insert(review.groupID) } else { collapsedReviewGroups.remove(review.groupID) }
+                            }), disclosureAction: reviewDisclosureAction, expandAll: expandReviewItems)
                     }
                 } else {
                 ForEach(sections) { section in

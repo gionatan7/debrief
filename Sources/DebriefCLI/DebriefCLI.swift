@@ -23,6 +23,10 @@ import DebriefControl
             }
             let response: ControlResponse
             switch request.operation {
+            case "diagnostics.status": response = try ControlResponse(result: .encode(DiagnosticLog.shared.status()))
+            case "diagnostics.read":
+                response = try ControlResponse(result: .encode(DiagnosticLog.shared.read(limit: request.arguments["limit"].flatMap(Int.init) ?? 16384)))
+            case "diagnostics.clear": response = try ControlResponse(result: .encode(DiagnosticLog.shared.clear()))
             case "launch", "restart":
                 if request.operation == "restart" {
                     _ = try LocalControl.request(ControlRequest("quit"))

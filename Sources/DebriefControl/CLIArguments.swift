@@ -53,6 +53,7 @@ public enum CLIArguments {
     debrief storage purge --scope images|text [--review REVIEW_ID | --repository REPOSITORY_ID | --all true]
       [--older-than DAYS] [--confirm true --plan-id PREVIEW_PLAN_ID]
     debrief storage cleanup [--confirm true --plan-id PREVIEW_PLAN_ID]
+    debrief diagnostics status | read [--limit BYTES] | clear
     debrief context prepare --scope file|block|changes|review [--block-id BLOCK_ID]
     debrief context read CONTEXT_ID [--offset N] [--limit N]
     debrief context copy CONTEXT_ID
@@ -86,6 +87,8 @@ public enum CLIArguments {
     copy it to the clipboard. Truncation is explicit; screenshots are not embedded.
 
     DEBRIEF_DATA_DIR selects the same private data directory for app and CLI.
+    Diagnostics work while Debrief is closed: status, bounded read (up to 65536 bytes),
+    and clear. Local diagnostics use at most 256 KiB and expire after seven days.
     No implicit launch. A timed-out mutation has an unknown outcome: inspect operations
     status or the review revision, then retry the identical request with the same UUID.
     Exit: 0 success, 1 operation/incomplete validation, 2 usage/connection failure.
@@ -136,6 +139,7 @@ public enum CLIArguments {
             "storage.retention": (nil, ["images", "text"]),
             "storage.purge": (nil, ["scope", "review", "repository", "all", "older-than", "confirm", "plan-id"]),
             "storage.cleanup": (nil, ["confirm", "plan-id"]),
+            "diagnostics.status": (nil, []), "diagnostics.read": (nil, ["limit"]), "diagnostics.clear": (nil, []),
             "context.prepare": (nil, ["scope", "block-id"]), "context.read": ("context", ["offset", "limit"]), "context.copy": ("context", []),
             "operations.status": (nil, ["mutation-id"]), "skill.path": (nil, []), "skill.install": (nil, ["directory"])
         ]

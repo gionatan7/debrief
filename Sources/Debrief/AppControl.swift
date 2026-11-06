@@ -1,7 +1,6 @@
 import AppKit
 import Foundation
 import DebriefControl
-import OSLog
 
 @MainActor final class AppControl {
     private let store: WorkspaceStore
@@ -41,7 +40,13 @@ import OSLog
             }
             return ControlResponse(result: result)
         }
-        catch { return .failure(error.localizedDescription) }
+        catch {
+            if !(error is CancellationError) {
+                let value = error as NSError
+                DiagnosticLog.shared.error("control.failed", fields: ["operation": String(request.operation.prefix(64)), "domain": value.domain, "code": String(value.code)])
+            }
+            return .failure(error.localizedDescription)
+        }
     }
 
     private func handle(_ request: ControlRequest) async throws -> JSONValue {
@@ -66,7 +71,7 @@ import OSLog
                             "view": try viewState(), "controlError": store.controlError.map(JSONValue.string) ?? .null])
         case "capabilities":
             return .object(["protocolVersion": .number(1), "reviewSchemaVersion": .number(1),
-                            "features": .array(["repositories", "worktrees", "changes", "view", "navigation", "review-capture", "commit-proposals", "what-why", "screenshots", "review-lifecycle", "progressive-reviews", "optional-ui-screenshots", "block-summaries", "revision-conflicts", "idempotency", "patch-replay", "pagination", "storage-retention", "purge-preview", "context-prompts"].map(JSONValue.string)),
+                            "features": .array(["repositories", "worktrees", "changes", "view", "navigation", "review-capture", "commit-proposals", "what-why", "screenshots", "review-lifecycle", "progressive-reviews", "optional-ui-screenshots", "block-summaries", "revision-conflicts", "idempotency", "patch-replay", "pagination", "storage-retention", "purge-preview", "context-prompts", "diagnostics"].map(JSONValue.string)),
                             "limits": .object(["messageBytes": .number(Double(LocalControl.maximumMessage)), "captureFiles": .number(512), "captureTextBytes": .number(67_108_864), "screenshotPixels": .number(16_777_216)])])
         case "repositories.list":
             await store.refreshRepositoryCatalog()
@@ -208,7 +213,7 @@ import OSLog
         case "refresh": await store.refresh(discoverRepositories: true); await store.reloadReviews(); return try viewState()
         case "reveal": store.revealFile(); return .object(["requested": .bool(true)])
         case "quit":
-            Logger(subsystem: "dev.gionatan.debrief", category: "lifecycle").notice("Quit requested through the local control API")
+            DiagnosticLog.shared.requestQuit(source: "control", peerProcessID: request.peerProcessID)
             DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(250)) { NSApplication.shared.terminate(nil) }
             return .object(["state": .string("quit_requested")])
         case "reviews.list":

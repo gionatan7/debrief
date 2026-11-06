@@ -1,5 +1,6 @@
 // Runs argument-based subprocesses off the UI thread and drains both pipes.
 import Foundation
+import Darwin
 
 struct CommandOutput: Sendable {
     let data: Data
@@ -70,7 +71,13 @@ private final class CommandExecution: @unchecked Sendable {
         let stdin = input == nil ? nil : Pipe()
         process.standardOutput = stdout
         process.standardError = stderr
-        if let stdin { process.standardInput = stdin }
+        if let stdin {
+            // A cancelled child may close stdin before the writer runs. Report EPIPE instead of killing the app.
+            guard fcntl(stdin.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1) == 0 else {
+                throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+            }
+            process.standardInput = stdin
+        }
         lock.lock()
         if cancelled {
             lock.unlock()

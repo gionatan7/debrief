@@ -25,13 +25,13 @@ final class WorkspaceStore {
     var selectedProjectID: String?
     var repositories: [Repository] = []
     var repositorySyncState: RepositorySyncState?
-    var repositorySyncStatusError: String?
-    var repositorySyncError: String?
+    var repositorySyncStatusError: String? { didSet { recordDiagnosticError("sync.status_failed", previous: oldValue, current: repositorySyncStatusError) } }
+    var repositorySyncError: String? { didSet { recordDiagnosticError("sync.failed", previous: oldValue, current: repositorySyncError) } }
     var syncingRepositoryID: String?
     var syncAction: RepositorySyncAction?
     var discardedFiles: [DiscardedFile] = []
     var fileActionInProgress = false
-    var fileActionError: String?
+    var fileActionError: String? { didSet { recordDiagnosticError("file_action.failed", previous: oldValue, current: fileActionError) } }
     @ObservationIgnored let fileDiscardService: FileDiscardService
     @ObservationIgnored var repositorySyncRequest = UUID()
     private(set) var pendingRepositoryID: String?
@@ -101,9 +101,9 @@ final class WorkspaceStore {
     var isLoadingRepositories = false
     var isLoadingFiles = false
     var isLoadingDiff = false
-    var projectError: String?
-    var fileError: String?
-    var diffError: String?
+    var projectError: String? { didSet { recordDiagnosticError("repositories.failed", previous: oldValue, current: projectError) } }
+    var fileError: String? { didSet { recordDiagnosticError("files.failed", previous: oldValue, current: fileError) } }
+    var diffError: String? { didSet { recordDiagnosticError("diff.failed", previous: oldValue, current: diffError) } }
     var refreshVersion = 0
     var navigationRequest = 0
     var navigationDirection = 1
@@ -124,19 +124,19 @@ final class WorkspaceStore {
     var selectedReviewFileID: String?
     var reviewDocument: DiffDocument?
     var reviewValidation: ReviewValidation?
-    var reviewError: String?
+    var reviewError: String? { didSet { recordDiagnosticError("review.failed", previous: oldValue, current: reviewError) } }
     var selectedReviewBlockID: String?
     var reviewFocusLine: Int?
     var reviewFocusRequest = 0
     @ObservationIgnored var reviewRequest = 0
     var ready = false
-    var controlError: String?
-    var deepLinkError: String?
+    var controlError: String? { didSet { recordDiagnosticError("control.connection_failed", previous: oldValue, current: controlError) } }
+    var deepLinkError: String? { didSet { recordDiagnosticError("navigation.failed", previous: oldValue, current: deepLinkError) } }
     @ObservationIgnored var pendingDeepLinks: [URL] = []
     @ObservationIgnored var deepLinkTask: Task<Void, Never>?
     var storageInventory: StorageInventory?
     var storageBusy = false
-    var storageError: String?
+    var storageError: String? { didSet { recordDiagnosticError("storage.failed", previous: oldValue, current: storageError) } }
     var storageFeedback: String?
     var contextFeedback: String?
     var preparedContext: (id: String, value: CopiedContext)?
@@ -204,6 +204,12 @@ final class WorkspaceStore {
     }
 
     deinit { maintenanceTask?.cancel(); statisticsTask?.cancel(); buildCountsTask?.cancel(); repositorySelectionTask?.cancel(); projectActivityTask?.cancel() }
+
+    private func recordDiagnosticError(_ event: String, previous: String?, current: String?) {
+        guard let current, current != previous else { return }
+        // Group repeated UI errors without storing paths, source text, or review contents.
+        DiagnosticLog.shared.error(event, fields: ["fingerprint": String(ControlPaths.digest(Data(current.utf8.prefix(4096))).prefix(16))])
+    }
 
     var project: WorkspaceProject? { projects.first { $0.id == selectedProjectID } }
     var repository: Repository? { repositories.first { $0.id == selectedRepositoryID } }

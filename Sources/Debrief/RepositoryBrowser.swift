@@ -2,6 +2,7 @@ import SwiftUI
 
 struct RepositoryBrowser: View {
     @Bindable var store: WorkspaceStore
+    @Environment(\.reviewPalette) private var palette
     @State private var filter = ""
     @State private var groupName = ""
     @State private var editingGroupID: String?
@@ -10,18 +11,42 @@ struct RepositoryBrowser: View {
     @State private var removingProject: RepositoryCatalogEntry?
     @State private var projectActionError: String?
     @State private var collapsedRepositories: Set<String> = []
+    @State private var collapsedGroups: Set<String> = []
+
+    private var collapsibleRepositoryIDs: Set<String> {
+        Set(store.repositoryCatalog.filter { $0.worktrees.count > 1 && matchesFilter($0) }.map(\.id))
+    }
+
+    private var collapsibleGroupIDs: Set<String> {
+        store.projectOrganization.grouped ? Set(store.projectOrganization.groups.map(\.id)) : []
+    }
+
+    private var allCollapsed: Bool {
+        guard collapsibleGroupIDs.isSubset(of: collapsedGroups) else { return false }
+        // Worktrees inside closed groups do not change the visible expand/collapse action.
+        return store.organizedRepositoryCatalog(groupID: nil)
+            .filter { $0.worktrees.count > 1 && matchesFilter($0) }
+            .allSatisfy { collapsedRepositories.contains($0.id) }
+    }
 
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 8) {
-                Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                Image(systemName: "magnifyingglass").foregroundStyle(.secondary).frame(width: 16)
                 TextField("Filter repositories", text: $filter).textFieldStyle(.plain)
+                if !filter.isEmpty {
+                    Button { filter = "" } label: { Image(systemName: "xmark.circle.fill") }
+                        .buttonStyle(.plain).foregroundStyle(.secondary)
+                        .accessibilityLabel("Clear repository filter")
+                }
                 Menu {
                     Picker("Sort repositories", selection: Binding(get: { store.projectOrganization.sorting }, set: store.setProjectSorting)) {
                         Text("Manual").tag("manual")
                         Text("Name").tag("name")
                         Text("Recent activity").tag("recent")
                     }
+                    .pickerStyle(.inline).labelsHidden()
+                    Divider()
                     Toggle("Group repositories", isOn: Binding(get: { store.projectOrganization.grouped }, set: store.setProjectsGrouped))
                     Divider()
                     Button("New group…") { editingGroupID = nil; groupName = ""; editingGroup = true }
@@ -31,13 +56,26 @@ struct RepositoryBrowser: View {
                         if store.isLoadingProjectActivity { ProgressView().controlSize(.mini) }
                     }
                 }
-                .menuStyle(.borderlessButton).fixedSize().accessibilityLabel("Repository sorting and groups")
-            }.padding(.horizontal, 16).frame(height: 42)
+                .menuStyle(.borderlessButton).frame(width: 26, height: 22).accessibilityLabel("Repository sorting and groups")
+                BrowserDisclosureButton(isCollapsed: allCollapsed,
+                    isEnabled: !collapsibleRepositoryIDs.isEmpty || !collapsibleGroupIDs.isEmpty,
+                    identifier: "toggle-all-repositories") {
+                    if allCollapsed {
+                        collapsedRepositories.subtract(collapsibleRepositoryIDs)
+                        collapsedGroups.subtract(collapsibleGroupIDs)
+                    } else {
+                        collapsedRepositories.formUnion(collapsibleRepositoryIDs)
+                        collapsedGroups.formUnion(collapsibleGroupIDs)
+                    }
+                }
+            }.padding(.leading, 26).padding(.trailing, 10).frame(height: 46)
             Divider()
             List {
                 if store.projectOrganization.grouped {
                     ForEach(store.projectOrganization.groups) { group in
-                        DisclosureGroup {
+                        DisclosureGroup(isExpanded: Binding(get: { !collapsedGroups.contains(group.id) }, set: { expanded in
+                            if expanded { collapsedGroups.remove(group.id) } else { collapsedGroups.insert(group.id) }
+                        })) {
                             projectRows(groupID: group.id)
                         } label: {
                             Label(group.name, systemImage: "folder").font(.system(size: 12, weight: .semibold))
@@ -76,37 +114,46 @@ struct RepositoryBrowser: View {
         .alert("Couldn’t update repository", isPresented: Binding(get: { projectActionError != nil }, set: { if !$0 { projectActionError = nil } })) {
             Button("OK") { projectActionError = nil }
         } message: { Text(projectActionError ?? "") }
-        .task { await store.refreshRepositoryCatalog(); await store.refreshProjectActivity() }
     }
 
     private func projectRows(groupID: String?) -> some View {
-        let members = store.organizedRepositoryCatalog(groupID: groupID).filter { entry in
-            filter.isEmpty || entry.name.localizedStandardContains(filter) || entry.worktrees.contains { $0.directory.localizedStandardContains(filter) || $0.branch.localizedStandardContains(filter) }
-        }
+        let members = store.organizedRepositoryCatalog(groupID: groupID).filter(matchesFilter)
+        let selectedRepositoryID = store.selectedCatalogRepository?.id
+        let selectedWorktreeID = store.selectedCatalogWorktree?.id
         return ForEach(members) { entry in
+            let main = entry.worktrees.first(where: \.isMain) ?? entry.worktrees.first
+            let selectedParent = collapsedRepositories.contains(entry.id) && selectedRepositoryID == entry.id
             Group {
-                if entry.worktrees.count > 1 {
+                if entry.worktrees.count > 1, let main {
                     DisclosureGroup(isExpanded: Binding(get: { !collapsedRepositories.contains(entry.id) }, set: { value in
                         if value { collapsedRepositories.remove(entry.id) } else { collapsedRepositories.insert(entry.id) }
                     })) {
                         let labels = DirectoryNames.labels(for: entry.worktrees.map(\.directory))
                         ForEach(store.recentWorktrees(in: entry)) { tree in
-                            worktreeRow(tree, title: labels[tree.directory] ?? tree.directory)
+                            worktreeRow(tree, title: labels[tree.directory] ?? tree.directory, selected: selectedWorktreeID == tree.id)
                                 .contextMenu {
                                     Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: tree.directory)]) }
                                     Button("Copy path") { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(tree.directory, forType: .string) }
                                 }
                         }
                     } label: {
-                        Label(entry.name, systemImage: "shippingbox")
-                            .font(.system(size: 13, weight: .medium)).lineLimit(1).truncationMode(.tail)
+                        Button { openWorktree(main.id) } label: {
+                            rowLabel(entry.name, symbol: "shippingbox", selected: selectedParent)
+                        }
+                        .buttonStyle(.plain)
+                        .help("Open main worktree: \(main.directory)")
+                        .accessibilityLabel(entry.name)
+                        .accessibilityValue(selectedParent ? "Selected repository. Opens main worktree." : "Opens main worktree")
+                        .accessibilityAddTraits(selectedParent ? .isSelected : [])
+                        .accessibilityIdentifier("open-repository-\(entry.id)")
                     }
+                    .listRowBackground(selectedParent ? Color(reviewHex: palette.selection) : .clear)
                 } else if let tree = entry.worktrees.first {
-                    worktreeRow(tree, title: entry.name)
+                    worktreeRow(tree, title: entry.name, selected: selectedWorktreeID == tree.id)
                 }
             }
             .contextMenu {
-                Button("Open") { Task { try? await store.selectCatalogRepository(entry.id) } }
+                Button("Open") { if let main { openWorktree(main.id) } }
                 Button("Edit Repository…") { editingProject = entry }
                 Button("Show in Finder") { NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: entry.directory) }
                 Button("Copy path") {
@@ -134,18 +181,36 @@ struct RepositoryBrowser: View {
         }
     }
 
-    private func worktreeRow(_ tree: RepositoryWorktree, title: String) -> some View {
-        Button { Task { do { try await store.selectWorktree(tree.id) } catch { projectActionError = error.localizedDescription } } } label: {
-            HStack(spacing: 8) {
-                Image(systemName: "arrow.triangle.branch").foregroundStyle(.secondary)
-                Text(title).lineLimit(1).truncationMode(.tail).layoutPriority(1)
-                Spacer(minLength: 0)
-                Text(tree.branch.isEmpty ? "detached" : tree.branch).font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1)
-                if store.selectedRepositoryID == tree.id { Image(systemName: "checkmark").foregroundStyle(.secondary) }
-            }.font(.system(size: 13)).padding(.vertical, 5).contentShape(Rectangle())
+    private func worktreeRow(_ tree: RepositoryWorktree, title: String, selected: Bool) -> some View {
+        Button { openWorktree(tree.id) } label: {
+            rowLabel(title, symbol: "arrow.triangle.branch", branch: tree.branch.isEmpty ? "detached" : tree.branch, selected: selected)
         }
         .buttonStyle(.plain).help(tree.directory)
+        .listRowBackground(selected ? Color(reviewHex: palette.selection) : .clear)
+        .accessibilityAddTraits(selected ? .isSelected : [])
         .accessibilityIdentifier("open-worktree-\(tree.id)")
+    }
+
+    private func rowLabel(_ title: String, symbol: String, branch: String? = nil, selected: Bool) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: symbol).foregroundStyle(selected ? Color(reviewHex: palette.accent) : .secondary)
+            Text(title).fontWeight(selected ? .semibold : .regular).lineLimit(1).truncationMode(.tail).layoutPriority(1)
+            Spacer(minLength: 0)
+            if let branch { Text(branch).font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1) }
+            Image(systemName: "checkmark.circle.fill")
+                .foregroundStyle(Color(reviewHex: palette.accent)).opacity(selected ? 1 : 0)
+                .accessibilityHidden(true)
+        }
+        .font(.system(size: 13)).padding(.vertical, 5).contentShape(Rectangle())
+    }
+
+    private func matchesFilter(_ entry: RepositoryCatalogEntry) -> Bool {
+        filter.isEmpty || entry.name.localizedStandardContains(filter)
+            || entry.worktrees.contains { $0.directory.localizedStandardContains(filter) || $0.branch.localizedStandardContains(filter) }
+    }
+
+    private func openWorktree(_ id: String) {
+        Task { do { try await store.selectWorktree(id) } catch { projectActionError = error.localizedDescription } }
     }
 }
 

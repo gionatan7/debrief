@@ -1,5 +1,6 @@
 // WebKit bridge with structured arguments and local, bundled editor assets.
 import SwiftUI
+import DebriefControl
 import WebKit
 
 struct DiffHint: Encodable, Equatable, Sendable {
@@ -198,6 +199,7 @@ struct DiffWebView: NSViewRepresentable {
         }
 
         func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+            DiagnosticLog.shared.error("renderer.terminated")
             ready = false
             webView.reload()
         }

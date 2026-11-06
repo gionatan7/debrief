@@ -147,17 +147,13 @@ private struct WorkspaceSidebar: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 8) {
-                if !store.browsingProjects {
-                    Button { store.showProjects() } label: {
-                        Image(systemName: "arrow.left").frame(width: 20, height: 24)
-                    }
-                    .buttonStyle(.borderless).help("Back to Repositories")
-                    .accessibilityLabel("Back to Repositories")
-                    .accessibilityIdentifier("back-to-repositories")
+                if store.browsingProjects {
+                    Text("Repositories")
+                        .font(.system(size: 13, weight: .semibold)).lineLimit(1)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                } else {
+                    RepositoryBackButton(title: store.repositoryTitle, palette: palette) { store.showProjects() }
                 }
-                Text(store.browsingProjects ? "Repositories" : store.repositoryTitle)
-                    .font(.system(size: 13, weight: .semibold)).lineLimit(1).truncationMode(.tail)
-                    .frame(maxWidth: .infinity, alignment: .leading)
                 if !store.browsingProjects, let entry = store.selectedCatalogRepository {
                     if entry.worktrees.count > 1 {
                         let labels = DirectoryNames.labels(for: entry.worktrees.map(\.directory))
@@ -183,7 +179,7 @@ private struct WorkspaceSidebar: View {
             .padding(.horizontal, 12).frame(height: 46)
             Divider()
             ZStack {
-                // Keep file selection and disclosure state mounted while browsing repositories.
+                // Keep both lists mounted so navigation preserves their scroll and disclosure state.
                 VStack(spacing: 0) {
                     if store.repositories.count > 1 {
                         ContainedRepositoryPicker(store: store)
@@ -196,10 +192,45 @@ private struct WorkspaceSidebar: View {
                 .disabled(store.browsingProjects)
                 .allowsHitTesting(!store.browsingProjects)
                 .accessibilityHidden(store.browsingProjects)
-                if store.browsingProjects { RepositoryBrowser(store: store) }
+                RepositoryBrowser(store: store)
+                    .opacity(store.browsingProjects ? 1 : 0)
+                    .disabled(!store.browsingProjects)
+                    .allowsHitTesting(store.browsingProjects)
+                    .accessibilityHidden(!store.browsingProjects)
             }
         }
         .background(Color(reviewHex: palette.sidebar))
+    }
+}
+
+private struct RepositoryBackButton: View {
+    let title: String
+    let palette: ReviewPalette
+    let action: () -> Void
+    @State private var isHovered = false
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 8) {
+                Image(systemName: "chevron.left")
+                    .font(.system(size: 16, weight: .semibold))
+                    .frame(width: 20)
+                Text(title)
+                    .font(.system(size: 13, weight: .semibold))
+                    .lineLimit(1).truncationMode(.tail)
+            }
+            .padding(.horizontal, 8)
+            .frame(minWidth: 80, maxWidth: .infinity, minHeight: 34, alignment: .leading)
+            .background(Color(reviewHex: palette.foreground).opacity(isHovered ? 0.1 : 0),
+                        in: RoundedRectangle(cornerRadius: 7))
+            .contentShape(RoundedRectangle(cornerRadius: 7))
+        }
+        .buttonStyle(.plain)
+        .onHover { isHovered = $0 }
+        .help("Back to Repositories — \(title)")
+        .accessibilityLabel("Back to Repositories")
+        .accessibilityValue(title)
+        .accessibilityIdentifier("back-to-repositories")
     }
 }
 

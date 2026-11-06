@@ -3,10 +3,10 @@ import SwiftUI
 struct ReviewFileGroup: View {
     @Bindable var store: WorkspaceStore
     let review: ReviewRecord
-    let folderAction: Int
-    let expandFolders: Bool
+    @Binding var collapsed: Bool
+    let disclosureAction: Int
+    let expandAll: Bool
     @Environment(\.openSettings) private var openSettings
-    @State private var collapsed = false
     @State private var collapsedProposals: Set<String> = []
     @State private var collapsedUnassigned = false
     // Each proposal retains its folders; nil tracks the capture or unassigned files.
@@ -64,10 +64,12 @@ struct ReviewFileGroup: View {
                 }
             }
         }
-        .onChange(of: folderAction) {
+        .onChange(of: disclosureAction) {
+            collapsedProposals = expandAll ? [] : Set(review.proposals.map(\.id))
+            collapsedUnassigned = !expandAll
             for proposalID in [nil] + review.proposals.map({ Optional($0.id) }) {
                 let ids = folderIDs(in: review.files(in: proposalID))
-                if expandFolders { expandedFolders[proposalID, default: []].formUnion(ids) }
+                if expandAll { expandedFolders[proposalID, default: []].formUnion(ids) }
                 else { expandedFolders[proposalID, default: []].subtract(ids) }
             }
         }

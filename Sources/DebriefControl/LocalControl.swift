@@ -152,10 +152,14 @@ public final class ControlServer: @unchecked Sendable {
                     do {
                         try LocalControl.configure(client)
                         try LocalControl.checkPeer(client)
-                        let request = try JSONDecoder().decode(ControlRequest.self, from: LocalControl.receive(client))
+                        var request = try JSONDecoder().decode(ControlRequest.self, from: LocalControl.receive(client))
+                        var peer: pid_t = 0
+                        var size = socklen_t(MemoryLayout<pid_t>.size)
+                        if getsockopt(client, SOL_LOCAL, LOCAL_PEERPID, &peer, &size) == 0 { request.peerProcessID = peer }
+                        let authenticatedRequest = request
                         let box = ResponseBox()
                         let ready = DispatchSemaphore(value: 0)
-                        Task { box.response = await handler(request); ready.signal() }
+                        Task { box.response = await handler(authenticatedRequest); ready.signal() }
                         ready.wait()
                         let encoder = JSONEncoder()
                         let encoded = try encoder.encode(box.response ?? .failure("Missing response."))

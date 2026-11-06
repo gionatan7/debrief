@@ -1,4 +1,5 @@
 import SwiftUI
+import DebriefControl
 
 struct DebriefSettings: View {
     @Bindable var store: WorkspaceStore
@@ -77,6 +78,7 @@ struct ReviewStorageSettings: View {
                         .help("Refresh storage usage").accessibilityLabel("Refresh storage usage")
                 }
             }
+            DiagnosticStorageSettings()
             if let error = store.storageError { Text(error).font(.caption).foregroundStyle(.orange).textSelection(.enabled) }
             else if let feedback = store.storageFeedback { Text(feedback).font(.caption).foregroundStyle(.secondary) }
         }
@@ -119,6 +121,35 @@ struct ReviewStorageSettings: View {
                 await store.refreshStorage()
             } catch { store.storageError = error.localizedDescription }
             pendingPolicy = nil; policyPlan = nil
+        }
+    }
+}
+
+private struct DiagnosticStorageSettings: View {
+    @State private var status: DiagnosticLog.Status?
+    @State private var error: String?
+
+    var body: some View {
+        Section("Diagnostics") {
+            LabeledContent("Local logs") {
+                Text(status.map { ByteCountFormatter.string(fromByteCount: Int64($0.bytes), countStyle: .file) } ?? "—")
+            }
+            Text("Up to 256 KB. Files expire after 7 days. Repeated errors are suppressed.").font(.caption).foregroundStyle(.secondary)
+            HStack {
+                Button("Show logs in Finder") { NSWorkspace.shared.open(DiagnosticLog.shared.directory) }
+                    .disabled(status == nil)
+                Button("Clear logs") {
+                    Task {
+                        do { status = try await Task.detached(priority: .utility) { try DiagnosticLog.shared.clear() }.value; error = nil }
+                        catch { self.error = error.localizedDescription }
+                    }
+                }.disabled(status == nil)
+            }
+            if let error { Text(error).font(.caption).foregroundStyle(.orange) }
+        }
+        .task {
+            do { status = try await Task.detached(priority: .utility) { try DiagnosticLog.shared.status() }.value }
+            catch { self.error = error.localizedDescription }
         }
     }
 }

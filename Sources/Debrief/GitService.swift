@@ -44,6 +44,7 @@ enum GitService {
     static func checked(_ directory: String, _ arguments: [String]) async throws -> Data {
         let output = try await command(directory, arguments)
         guard output.status == 0 else {
+            DiagnosticLog.shared.error("git.failed", fields: ["command": arguments.first ?? "unknown", "status": String(output.status)])
             throw RepositoryError(message: String(decoding: output.error, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines))
         }
         return output.data

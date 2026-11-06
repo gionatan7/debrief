@@ -36,6 +36,8 @@ public struct ControlRequest: Codable, Sendable {
     public var version = 1
     public var operation: String
     public var arguments: [String: String]
+    public var peerProcessID: Int32? = nil
+    private enum CodingKeys: String, CodingKey { case version, operation, arguments }
     public init(_ operation: String, _ arguments: [String: String] = [:]) {
         self.operation = operation; self.arguments = arguments
     }

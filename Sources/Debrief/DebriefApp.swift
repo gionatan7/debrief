@@ -1,14 +1,16 @@
 // A native, single-window home for reviewing local repository changes.
 import SwiftUI
 import AppKit
-import OSLog
+import DebriefControl
 
 @MainActor final class DebriefAppDelegate: NSObject, NSApplicationDelegate {
     let store: WorkspaceStore
     private let control: AppControl
-    private static let logger = Logger(subsystem: "dev.gionatan.debrief", category: "lifecycle")
 
     override init() {
+        let modified = Bundle.main.executableURL.flatMap { try? $0.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate }
+        DiagnosticLog.shared.beginSession(fields: ["version": Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "unknown",
+                                                  "binaryModifiedAt": modified.map { ISO8601DateFormatter().string(from: $0) } ?? "unknown"])
         let store = WorkspaceStore()
         self.store = store
         control = AppControl(store: store)
@@ -16,11 +18,11 @@ import OSLog
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        Self.logger.notice("Application launched")
+        DiagnosticLog.shared.event("app.ready")
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
-        Self.logger.notice("Last window closed; keeping application and CLI available")
+        DiagnosticLog.shared.event("window.last_closed")
         return false
     }
 
@@ -31,7 +33,7 @@ import OSLog
     }
 
     func applicationWillTerminate(_ notification: Notification) {
-        Self.logger.notice("Application terminating normally")
+        DiagnosticLog.shared.endSession()
     }
 
     // AppKit delivers external URLs to the existing singleton window, including cold launches.
