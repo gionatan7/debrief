@@ -6,11 +6,12 @@ struct DiffPane: View {
     @Environment(\.reviewPalette) private var palette
 
     var body: some View {
+        let status = store.selectedChange?.status ?? ""
+        let selectedKind: DiffChangeKind = ["A", "U"].contains(status) ? .added : status == "D" ? .deleted : .modified
+        let changeKind = store.isLoadingDiff ? selectedKind : store.document?.changeKind ?? selectedKind
         VStack(spacing: 0) {
             HStack(spacing: 12) {
-                Text(store.selectedFile?.path ?? "Changes")
-                    .font(.system(size: 12, weight: .medium)).lineLimit(1).truncationMode(.middle)
-                    .textSelection(.enabled)
+                DiffFileTitle(path: store.selectedFile?.path ?? "Changes", changeKind: changeKind)
                 if let stats = store.selectedFileStatistics { LineChangeBadge(stats: stats, filePath: store.selectedFile?.path) }
                 Spacer(minLength: 8)
                 CopyPromptMenu(store: store)
@@ -19,9 +20,11 @@ struct DiffPane: View {
                     Text("Unified").tag(true)
                 }
                 .labelsHidden().pickerStyle(.segmented).frame(width: 132)
+                .disabled(changeKind != .modified)
                 Toggle(isOn: $store.collapseUnchanged) { Image(systemName: "arrow.down.right.and.arrow.up.left") }
                     .toggleStyle(IconToggleStyle()).help("Toggle Collapse Unchanged Regions")
                     .accessibilityLabel("Collapse Unchanged Regions")
+                    .disabled(changeKind != .modified)
                 Toggle(isOn: $store.wrap) { Image(systemName: "arrow.turn.down.left") }
                     .toggleStyle(IconToggleStyle()).help("Wrap long lines").accessibilityLabel("Wrap lines")
                 HStack(spacing: 6) {
@@ -39,10 +42,11 @@ struct DiffPane: View {
             Divider()
             if let document = store.document, document.notice == nil {
                 HStack(spacing: 0) {
-                    Text(document.originalLabel).frame(maxWidth: .infinity, alignment: .leading)
-                    if !store.unified {
+                    Text(document.changeKind == .added ? document.modifiedLabel : document.originalLabel)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    if document.changeKind == .modified, !store.unified {
                         Text(document.modifiedLabel).frame(maxWidth: .infinity, alignment: .leading)
-                    } else {
+                    } else if document.changeKind == .modified {
                         Text(document.modifiedLabel).foregroundStyle(.tertiary)
                     }
                 }
@@ -89,6 +93,21 @@ struct DiffPane: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .background(Color(reviewHex: palette.background))
+    }
+}
+
+struct DiffFileTitle: View {
+    let path: String
+    let changeKind: DiffChangeKind
+    @Environment(\.reviewPalette) private var palette
+
+    var body: some View {
+        Text(path)
+            .font(.system(size: 12, weight: .medium)).lineLimit(1).truncationMode(.middle)
+            .foregroundStyle(changeKind == .added ? Color.green : changeKind == .deleted ? Color.red : Color(reviewHex: palette.foreground))
+            .textSelection(.enabled).help(path)
+            .accessibilityValue(changeKind == .added ? "Added file" : changeKind == .deleted ? "Deleted file" : "")
+            .accessibilityIdentifier("diff-file-title")
     }
 }
 

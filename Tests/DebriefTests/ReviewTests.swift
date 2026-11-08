@@ -148,6 +148,13 @@ struct ReviewTests {
         #expect(result.issues.allSatisfy { $0.contains("screenshot") }, "\(result.issues)")
         let patch = try await library.exportPatch(record.id, proposalID: "fix")
         #expect(patch.contains("new file mode 120000") && patch.contains("deleted file mode 120000"))
+        for (path, kind) in [("add-empty.txt", DiffChangeKind.added), ("remove-empty.txt", .deleted), ("crlf.txt", .modified)] {
+            let file = try #require(record.files.first { $0.path == path })
+            for proposalID in [nil, "fix"] as [String?] {
+                let document = try await library.document(reviewID: record.id, fileID: file.id, proposalID: proposalID)
+                #expect(document.changeKind == kind)
+            }
+        }
         #expect(ReviewText.lines("a\r\nb\r\n") == ["a\r\n", "b\r\n"])
     }
 

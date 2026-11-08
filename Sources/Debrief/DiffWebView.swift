@@ -150,8 +150,9 @@ struct DiffWebView: NSViewRepresentable {
                 let dark: Bool
                 let theme: String
                 let hints: [DiffHint]
+                let changeKind: DiffChangeKind
             }
-            let value = Payload(path: document?.path ?? "", original: document?.original ?? "", modified: document?.modified ?? "", unified: unified, wrap: wrap, collapseUnchanged: collapseUnchanged, dark: dark, theme: theme.rawValue, hints: hints)
+            let value = Payload(path: document?.path ?? "", original: document?.original ?? "", modified: document?.modified ?? "", unified: unified, wrap: wrap, collapseUnchanged: collapseUnchanged, dark: dark, theme: theme.rawValue, hints: hints, changeKind: document?.changeKind ?? .modified)
             do {
                 let encoded = String(decoding: try JSONEncoder().encode(value), as: UTF8.self)
                 guard encoded != payload else { return }

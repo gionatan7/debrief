@@ -32,6 +32,7 @@ interface DiffPayload {
     collapseUnchanged: boolean;
     dark: boolean;
     theme: ThemeName;
+    changeKind: 'modified' | 'added' | 'deleted';
     hints?: ReviewHint[];
 }
 
@@ -86,6 +87,7 @@ const languageFor = (path: string): Extension => {
 
 /** Keeps option changes in place and creates fresh, viewport-limited views for each file. */
 const render = (payload: DiffPayload): void => {
+    const wholeFile = payload.changeKind === 'added' || payload.changeKind === 'deleted';
     const collapseUnchanged = payload.collapseUnchanged ? { margin: 4, minSize: 12 } : undefined;
     const diffConfig = { override: lineDiff };
     const unifiedConfig = {
@@ -93,14 +95,16 @@ const render = (payload: DiffPayload): void => {
         collapseUnchanged, diffConfig
     };
     const language = languageFor(payload.path);
-    const configuration = [language, editorAppearance(payload.theme, payload.dark, payload.path), payload.wrap ? EditorView.lineWrapping : [], reviewNotes(payload.hints ?? [])];
+    const hints = payload.changeKind === 'deleted'
+        ? payload.hints?.map(hint => ({ ...hint, line: hint.originalLine, endLine: hint.originalLine })) : payload.hints;
+    const configuration = [language, editorAppearance(payload.theme, payload.dark, payload.path), payload.wrap ? EditorView.lineWrapping : [], reviewNotes(hints ?? [])];
     const previous = renderedPayload;
     const palette = themePalette(payload.theme, payload.dark);
     document.documentElement.style.colorScheme = palette.dark ? 'dark' : 'light';
     document.documentElement.style.backgroundColor = palette.background;
     document.documentElement.style.color = palette.foreground;
     document.body.style.backgroundColor = palette.background;
-    if (previous && editor && previous.unified === payload.unified && previous.path === payload.path &&
+    if (previous && editor && previous.changeKind === payload.changeKind && (wholeFile || previous.unified === payload.unified) && previous.path === payload.path &&
         previous.original === payload.original && previous.modified === payload.modified) {
         const optionsChanged = previous.theme !== payload.theme || previous.dark !== payload.dark || previous.wrap !== payload.wrap ||
             JSON.stringify(previous.hints) !== JSON.stringify(payload.hints);
@@ -109,7 +113,7 @@ const render = (payload: DiffPayload): void => {
             if (merge) { merge.a.dispatch({ effects }); merge.b.dispatch({ effects }); }
             else editor.dispatch({ effects });
         }
-        if (previous.collapseUnchanged !== payload.collapseUnchanged) {
+        if (!wholeFile && previous.collapseUnchanged !== payload.collapseUnchanged) {
             if (merge) merge.reconfigure({ collapseUnchanged });
             else editor.dispatch({ effects: unifiedComparison.reconfigure(unifiedMergeView(unifiedConfig)) });
         }
@@ -122,7 +126,12 @@ const render = (payload: DiffPayload): void => {
     editor = undefined;
     container.replaceChildren();
     const extensions = [...readOnlyExtensions, viewConfiguration.of(configuration)];
-    if (payload.unified) {
+    if (wholeFile) {
+        editor = new EditorView({
+            parent: container, doc: payload.changeKind === 'deleted' ? payload.original : payload.modified,
+            extensions
+        });
+    } else if (payload.unified) {
         editor = new EditorView({
             parent: container, doc: payload.modified,
             extensions: [...extensions, unifiedComparison.of(unifiedMergeView(unifiedConfig))]
@@ -162,7 +171,9 @@ window.debrief = {
     },
     navigate: (direction: number): void => {
         if (!editor) return;
-        (direction > 0 ? goToNextChunk : goToPreviousChunk)(editor);
+        if (renderedPayload?.changeKind !== 'added' && renderedPayload?.changeKind !== 'deleted') {
+            (direction > 0 ? goToNextChunk : goToPreviousChunk)(editor);
+        }
         editor.focus();
     }
 };

@@ -129,6 +129,7 @@ actor ReviewLibrary {
     func document(reviewID: String, fileID: String, proposalID: String? = nil) async throws -> DiffDocument {
         let review = try load(reviewID)
         guard let file = review.files.first(where: { $0.id == fileID }) else { throw ControlError("File not found in this review.") }
+        let changeKind = DiffChangeKind(originalExists: file.oldMode != nil, modifiedExists: file.newMode != nil)
         if ImageContent.supports(file.path), let comparison = Comparison(rawValue: review.comparison) {
             do {
                 let repository = Repository(name: review.repositoryName, directory: review.repository, head: review.head)
@@ -139,7 +140,7 @@ actor ReviewLibrary {
                     if source.originalDigest != file.originalDigest { images.original = nil }
                     if source.modifiedDigest != file.modifiedDigest { images.modified = nil }
                     if images.original != nil || images.modified != nil {
-                        return DiffDocument(path: file.path, originalLabel: "Captured original", modifiedLabel: "Captured result", notice: file.notice, images: images)
+                        return DiffDocument(path: file.path, originalLabel: "Captured original", modifiedLabel: "Captured result", notice: file.notice, images: images, changeKind: changeKind)
                     }
                 }
             } catch is CancellationError { throw CancellationError() }
@@ -153,9 +154,9 @@ actor ReviewLibrary {
                 throw ControlError("This file is not part of the selected proposal.")
             }
             return DiffDocument(path: file.path, original: fileChange.before, modified: fileChange.after,
-                               originalLabel: "Before proposal", modifiedLabel: "After proposal", notice: file.notice)
+                               originalLabel: "Before proposal", modifiedLabel: "After proposal", notice: file.notice, changeKind: changeKind)
         }
-        return DiffDocument(path: file.path, original: before, modified: after, originalLabel: "Captured original", modifiedLabel: "Captured result", notice: file.notice)
+        return DiffDocument(path: file.path, original: before, modified: after, originalLabel: "Captured original", modifiedLabel: "Captured result", notice: file.notice, changeKind: changeKind)
     }
 
     func content(_ reviewID: String, _ fileID: String, side: String) throws -> String {

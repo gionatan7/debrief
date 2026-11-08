@@ -92,8 +92,36 @@ struct GitServiceTests {
         let document = try await GitService.document(file, in: repository, comparison: .combined, baseline: nil)
         #expect(document.original.isEmpty)
         #expect(document.modified == "hello\n")
+        #expect(document.changeKind == .added)
         let staged = try await GitService.files(in: repository, comparison: .staged, baseline: nil)
         #expect(staged.isEmpty)
+    }
+
+    @Test func filePresenceDistinguishesEmptyFilesFromAdditionsAndDeletions() async throws {
+        let fixture = try await Fixture()
+        try fixture.write("fill.ts", "")
+        try fixture.write("clear.ts", "const retained = 1;\n")
+        try fixture.write("deleted.ts", "const removed = 2;\n")
+        try fixture.write("deleted-empty.ts", "")
+        try await fixture.commit()
+        try fixture.write("fill.ts", "const filled = 3;\n")
+        try fixture.write("clear.ts", "")
+        try fixture.write("added.ts", "const added = 4;\n")
+        try fixture.write("added-empty.ts", "")
+        for path in ["deleted.ts", "deleted-empty.ts"] {
+            try FileManager.default.removeItem(at: fixture.workspace.appendingPathComponent(path))
+        }
+        let repository = try await fixture.repository()
+        let cases: [(String, DiffChangeKind)] = [("fill.ts", .modified), ("clear.ts", .modified),
+            ("added.ts", .added), ("added-empty.ts", .added), ("deleted.ts", .deleted), ("deleted-empty.ts", .deleted)]
+        for comparison in [Comparison.combined, .staged] {
+            if comparison == .staged { try await fixture.git(["add", "--all"]) }
+            for (path, expected) in cases {
+                let document = try await GitService.document(ChangedFile(path: path, indexStatus: "M", worktreeStatus: "M"),
+                                                             in: repository, comparison: comparison, baseline: nil)
+                #expect(document.changeKind == expected, "\(path) in \(comparison)")
+            }
+        }
     }
 
     @Test func stagedDeletionAndReplacementRetainBothStatuses() async throws {
@@ -110,11 +138,14 @@ struct GitServiceTests {
         let combined = try await GitService.document(file, in: repository, comparison: .combined, baseline: nil)
         #expect(combined.original == "before\n")
         #expect(combined.modified == "replacement\n")
+        #expect(combined.changeKind == .modified)
         let staged = try await GitService.document(file, in: repository, comparison: .staged, baseline: nil)
         #expect(staged.modified.isEmpty)
+        #expect(staged.changeKind == .deleted)
         let unstaged = try await GitService.document(file, in: repository, comparison: .unstaged, baseline: nil)
         #expect(unstaged.original.isEmpty)
         #expect(unstaged.modified == "replacement\n")
+        #expect(unstaged.changeKind == .added)
         let sections = ChangeSection.sections(for: repository.changes, comparison: .combined)
         #expect(sections.map(\.comparison) == [.staged, .unstaged])
         #expect(sections.map { $0.changes.first?.status } == ["D", "U"])

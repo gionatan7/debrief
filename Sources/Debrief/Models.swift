@@ -211,6 +211,14 @@ struct FileBrowserDisclosureState {
     }
 }
 
+enum DiffChangeKind: String, Encodable, Sendable {
+    case modified, added, deleted
+
+    init(originalExists: Bool, modifiedExists: Bool) {
+        self = !originalExists && modifiedExists ? .added : originalExists && !modifiedExists ? .deleted : .modified
+    }
+}
+
 struct DiffDocument: Equatable, Encodable, Sendable {
     let path: String
     var original = ""
@@ -221,6 +229,7 @@ struct DiffDocument: Equatable, Encodable, Sendable {
     var originalDigest: String?
     var modifiedDigest: String?
     var images: ImageComparison?
+    var changeKind: DiffChangeKind = .modified
 }
 
 struct BuildLineEstimate: Equatable, Encodable, Sendable {

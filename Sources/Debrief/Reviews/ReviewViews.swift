@@ -74,8 +74,8 @@ struct ReviewDetail: View {
     private var content: some View {
         VStack(spacing: 0) {
             HStack {
-                Text(store.reviewDocument?.path ?? store.activeReview?.title ?? store.currentRepositoryReview?.title ?? "Review")
-                    .font(.system(size: 12, weight: .medium)).lineLimit(1).truncationMode(.middle)
+                DiffFileTitle(path: store.reviewDocument?.path ?? store.activeReview?.title ?? store.currentRepositoryReview?.title ?? "Review",
+                              changeKind: store.reviewDocument?.changeKind ?? .modified)
                 LineChangeBadge(stats: store.selectedReviewFileStatistics, filePath: store.selectedReviewFile?.path)
                 Spacer()
                 Button { store.reviewTab = "screenshots" } label: {
@@ -85,8 +85,10 @@ struct ReviewDetail: View {
                 Picker("Diff layout", selection: $store.unified) {
                     Text("Split").tag(false); Text("Unified").tag(true)
                 }.labelsHidden().pickerStyle(.segmented).frame(width: 132)
+                    .disabled(store.reviewDocument.map { $0.changeKind != .modified } ?? false)
                 Toggle(isOn: $store.collapseUnchanged) { Image(systemName: "arrow.down.right.and.arrow.up.left") }
                     .toggleStyle(IconToggleStyle()).help("Collapse Unchanged Regions").accessibilityLabel("Collapse Unchanged Regions")
+                    .disabled(store.reviewDocument.map { $0.changeKind != .modified } ?? false)
                 Toggle(isOn: $store.wrap) { Image(systemName: "arrow.turn.down.left") }
                     .toggleStyle(IconToggleStyle()).help("Wrap lines").accessibilityLabel("Wrap lines")
             }

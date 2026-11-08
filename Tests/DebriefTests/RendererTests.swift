@@ -6,6 +6,51 @@ import XCTest
 @testable import Debrief
 
 @MainActor final class RendererTests: XCTestCase {
+    func testAddedAndDeletedFilesShowPlainSyntaxHighlightedContent() async throws {
+        let configuration = WKWebViewConfiguration()
+        configuration.websiteDataStore = .nonPersistent()
+        configuration.userContentController.add(NoteProbe(), name: "bridge")
+        configuration.userContentController.addUserScript(WKUserScript(
+            source: "window.requestAnimationFrame = callback => window.setTimeout(() => callback(performance.now()), 16); window.cancelAnimationFrame = id => window.clearTimeout(id);",
+            injectionTime: .atDocumentStart, forMainFrameOnly: true))
+        let view = WKWebView(frame: CGRect(x: 0, y: 0, width: 1000, height: 700), configuration: configuration)
+        let url = try XCTUnwrap(Bundle.module.url(forResource: "diff", withExtension: "html", subdirectory: "Resources"))
+        view.loadFileURL(url, allowingReadAccessTo: url.deletingLastPathComponent())
+        defer { view.stopLoading(); configuration.userContentController.removeScriptMessageHandler(forName: "bridge") }
+        for _ in 0..<100 {
+            if (try? await evaluate("return String(!!window.debrief)", in: view)) == "true" { break }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        let content = (1...120).map { "const value\($0) = \($0);\n" }.joined()
+        for unified in [false, true] {
+            for kind in ["added", "deleted"] {
+                var payload: [String: Any] = ["path": "whole-file.ts", "original": kind == "deleted" ? content : "",
+                    "modified": kind == "added" ? content : "", "changeKind": kind, "unified": unified,
+                    "wrap": false, "collapseUnchanged": true, "dark": true, "theme": "cobalt2",
+                    "hints": [["id": "note", "line": kind == "deleted" ? 1 : 8,
+                               "originalLine": kind == "deleted" ? 8 : 1, "hasExplanation": true]]]
+                _ = try await evaluate("window.debrief.render(payload); return ''", arguments: ["payload": payload], in: view)
+                try await Task.sleep(for: .milliseconds(100))
+                let actual = try await evaluate("return String(document.querySelectorAll('.cm-editor').length) + ':' + String(document.querySelectorAll('.cm-changedLine, .cm-changedText, .cm-deletedChunk, .cm-collapsedLines').length) + ':' + String(document.querySelector('.cm-content').textContent.includes('const value1 = 1;'))", in: view)
+                XCTAssertEqual(actual, "1:0:true", "\(kind) must show only its existing version without diff decoration")
+                let syntax = try await evaluate("return [...document.querySelectorAll('.cm-content span')].filter(e => e.textContent === 'const').some(e => getComputedStyle(e).color === 'rgb(255, 198, 0)') ? 'highlighted' : 'missing'", in: view)
+                XCTAssertEqual(syntax, "highlighted")
+                let note = try await evaluate("const note = document.querySelector('.cm-blockNote'); const line = document.querySelectorAll('.cm-line')[7]; return String(!!note && !!line && Math.abs(note.getBoundingClientRect().top-line.getBoundingClientRect().top)<line.clientHeight)", in: view)
+                XCTAssertEqual(note, "true", "Notes must use the visible version's line numbers")
+                _ = try await evaluate("window.plainEditor = document.querySelector('.cm-editor'); document.querySelector('.cm-scroller').scrollTop = 200; return ''", in: view)
+                payload["unified"] = !unified
+                payload["collapseUnchanged"] = false
+                payload["theme"] = "light"
+                let retained = try await evaluate("window.debrief.render(payload); window.debrief.navigate(1); return String(window.plainEditor === document.querySelector('.cm-editor')) + ':' + String(document.querySelector('.cm-scroller').scrollTop > 0)", arguments: ["payload": payload], in: view)
+                XCTAssertEqual(retained, "true:true", "Options must preserve the plain editor and its scroll position")
+                payload["changeKind"] = "modified"
+                payload["unified"] = false
+                let comparison = try await evaluate("window.debrief.render(payload); return String(document.querySelectorAll('.cm-editor').length) + ':' + String(document.querySelectorAll('.cm-changedLine').length > 0)", arguments: ["payload": payload], in: view)
+                XCTAssertEqual(comparison, "2:true", "Filling or emptying an existing file must remain a normal comparison")
+            }
+        }
+    }
+
     func testNewStagedFilesAppearWithTheirParentFoldersExpanded() async throws {
         let data = FileManager.default.temporaryDirectory.appendingPathComponent("Debrief-staging-test-" + UUID().uuidString)
         let store = WorkspaceStore(dataDirectory: data)

@@ -118,22 +118,24 @@ enum GitService {
             document.originalLabel = "HEAD"
         }
         do {
-            let original: Data
+            let originalContent: Data?
             if (file.isUntracked && !comparison.usesBase) || (originalRevision == nil && comparison != .unstaged) {
-                original = Data()
+                originalContent = nil
             } else {
-                original = try await blob(originalPath, revision: originalRevision, repository: repository, conflicted: file.isConflicted, maximumSize: maximumSize)
+                originalContent = try await blob(originalPath, revision: originalRevision, repository: repository, conflicted: file.isConflicted, maximumSize: maximumSize)
             }
-            let modified: Data
+            let modifiedContent: Data?
             if let target = comparisonTarget(comparison, in: repository, includeUncommitted: includeUncommitted) {
                 document.modifiedLabel = "HEAD (" + String(target.prefix(8)) + ")"
-                modified = try await blob(file.path, revision: target, repository: repository, conflicted: false, maximumSize: maximumSize)
+                modifiedContent = try await blob(file.path, revision: target, repository: repository, conflicted: false, maximumSize: maximumSize)
             } else if comparison == .staged {
                 document.modifiedLabel = "Index"
-                modified = try await blob(file.path, revision: nil, repository: repository, conflicted: file.isConflicted, maximumSize: maximumSize)
+                modifiedContent = try await blob(file.path, revision: nil, repository: repository, conflicted: file.isConflicted, maximumSize: maximumSize)
             } else {
-                modified = try workingFile(file.path, repository: repository, maximumSize: maximumSize)
+                modifiedContent = try workingFile(file.path, repository: repository, maximumSize: maximumSize)
             }
+            document.changeKind = DiffChangeKind(originalExists: originalContent != nil, modifiedExists: modifiedContent != nil)
+            let original = originalContent ?? Data(), modified = modifiedContent ?? Data()
             if recordDigests {
                 document.originalDigest = ControlPaths.digest(original)
                 document.modifiedDigest = ControlPaths.digest(modified)
@@ -159,7 +161,7 @@ enum GitService {
         return document
     }
 
-    private static func blob(_ path: String, revision: String?, repository: Repository, conflicted: Bool, maximumSize: Int) async throws -> Data {
+    private static func blob(_ path: String, revision: String?, repository: Repository, conflicted: Bool, maximumSize: Int) async throws -> Data? {
         let object = revision.map { $0 + ":" + path } ?? ((conflicted ? ":2:" : ":") + path)
         // NUL framing preserves newline-containing paths; one process returns metadata and bytes.
         let output = try await CommandRunner.run("/usr/bin/git", ["--no-optional-locks", "--literal-pathspecs", "-C", repository.directory,
@@ -172,7 +174,7 @@ enum GitService {
             throw RepositoryError(message: String(decoding: output.error, as: UTF8.self))
         }
         let header = String(decoding: output.data[..<end], as: UTF8.self)
-        if header.hasSuffix(" missing") { return Data() }
+        if header.hasSuffix(" missing") { return nil }
         let fields = header.split(separator: " ")
         guard fields.count == 3, fields[1] == "blob", let size = Int(fields[2]) else {
             throw RepositoryError(message: "Git returned an invalid file preview.")
@@ -185,16 +187,16 @@ enum GitService {
         return Data(output.data[start..<(start + size)])
     }
 
-    private static func workingFile(_ path: String, repository: Repository, maximumSize: Int = maximumFileSize) throws -> Data {
+    private static func workingFile(_ path: String, repository: Repository, maximumSize: Int = maximumFileSize) throws -> Data? {
         let url = URL(fileURLWithPath: repository.directory).appendingPathComponent(path)
         let manager = FileManager.default
         let attributes: [FileAttributeKey: Any]
         do { attributes = try manager.attributesOfItem(atPath: url.path) }
-        catch let error as CocoaError where [.fileNoSuchFile, .fileReadNoSuchFile].contains(error.code) { return Data() }
+        catch let error as CocoaError where [.fileNoSuchFile, .fileReadNoSuchFile].contains(error.code) { return nil }
         if attributes[.type] as? FileAttributeType == .typeSymbolicLink {
             return Data(try manager.destinationOfSymbolicLink(atPath: url.path).utf8)
         }
-        if attributes[.type] as? FileAttributeType == .typeDirectory { return Data() }
+        if attributes[.type] as? FileAttributeType == .typeDirectory { return nil }
         if ((attributes[.size] as? NSNumber)?.intValue ?? 0) > maximumSize {
             throw RepositoryError(message: "Preview limited to files under \(maximumSize / 1024 / 1024) MB. Reveal this file in Finder to inspect it.")
         }
