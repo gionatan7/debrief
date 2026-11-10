@@ -38,12 +38,83 @@ import DebriefControl
         let typeOnly = await counter.count(DiffDocument(path: "app.ts", original: "export const value: number = 1;", modified: "export interface Item { value: number }\nexport const value: unknown = 1; // comment"))
         #expect(typeOnly == LineChangeStats(isApproximate: true))
         let runtime = await counter.count(DiffDocument(path: "app.ts", original: "export const value: number = 1;", modified: "export const value: unknown = 2;"))
-        #expect(runtime == LineChangeStats(additions: 1, deletions: 1, isApproximate: true))
+        #expect(runtime == LineChangeStats(isApproximate: true))
         let rename = await counter.count(DiffDocument(path: "app.js", original: "const value: number = 1;", modified: "const value = 1;"), oldPath: "app.ts")
         #expect(rename == LineChangeStats(isApproximate: true))
         let invalid = await counter.count(DiffDocument(path: "app.ts", modified: "const value: = ;"))
         #expect(invalid.isUnavailable && invalid.isApproximate)
         await counter.release()
+    }
+
+    @Test func batchedBlobsPreserveBinaryBodiesAndNewlinesInPaths() async throws {
+        let fixture = try await Fixture()
+        let path = "first\nfile.txt"
+        try fixture.write(path, "hello\n")
+        let binary = Data([0, 10, 0, 255])
+        try binary.write(to: fixture.workspace.appendingPathComponent("binary.dat"))
+        try await fixture.commit()
+        let repository = try await fixture.repository()
+        let head = try #require(repository.head)
+        let info = try await GitService.buildBlobInfo([head + ":" + path, head + ":absent", head + ":binary.dat"], in: repository)
+        #expect(info[1] == .missing)
+        let objects = info.compactMap { record -> (id: String, size: Int)? in
+            if case let .blob(id, size) = record { return (id, size) }
+            return nil
+        }
+        #expect(try await GitService.buildBlobs(objects, in: repository) == [Data("hello\n".utf8), binary])
+    }
+
+    @Test func liveCountsOnlyAddACacheEntryForTheEditedSideAndSkipImages() async throws {
+        let fixture = try await Fixture()
+        try fixture.write("a.swift", "let a = 1\n")
+        try fixture.write("b.swift", "let b = 1\n")
+        try await fixture.commit()
+        try fixture.write("a.swift", "let a = 1\nlet c = 2\n")
+        try fixture.write("b.swift", "let b = 2\n")
+        try fixture.write("image.png", "Not a real image. Build must not inspect it.")
+        let counter = BuildLineCounter()
+        let repository = try await fixture.repository()
+        let sections = ChangeSection.sections(for: repository.changes, comparison: .unstaged)
+        let first = try await counter.liveCounts(in: repository, sections: sections, baseline: nil, includeUncommitted: false)
+        #expect(first[.unstaged]?["a.swift"]?.delta == 1)
+        #expect(first[.unstaged]?["b.swift"]?.delta == 0)
+        #expect(first[.unstaged]?["image.png"]?.isBinary == true)
+        #expect(await counter.cachedSourceCount == 4)
+        #expect(try await counter.liveCounts(in: repository, sections: sections, baseline: nil, includeUncommitted: false) == first)
+        #expect(await counter.cachedSourceCount == 4)
+        try fixture.write("a.swift", "let a = 1\nlet c = 2\nlet d = 3\n")
+        let second = try await counter.liveCounts(in: repository, sections: sections, baseline: nil, includeUncommitted: false)
+        #expect(second[.unstaged]?["a.swift"]?.delta == 2)
+        #expect(second[.unstaged]?["b.swift"] == first[.unstaged]?["b.swift"])
+        #expect(await counter.cachedSourceCount == 5)
+        #expect(await counter.cacheBytes < BuildLineCounter.maximumCacheBytes)
+        await counter.release()
+        #expect(await counter.cachedSourceCount == 0)
+    }
+
+    @Test @MainActor func committedComparisonKeepsItsRequestAcrossWorkingTreeRefreshes() async throws {
+        let fixture = try await Fixture()
+        try fixture.write("app.swift", "let a = 1\n")
+        try await fixture.commit()
+        try fixture.write("app.swift", "let a = 1\nlet b = 2\n")
+        try await fixture.commit()
+        let store = WorkspaceStore(dataDirectory: fixture.root.appendingPathComponent("Data"))
+        try await store.openPath(fixture.workspace.path)
+        await store.selectComparison(.baseline, baseline: "HEAD~1", includeUncommitted: false)
+        store.buildMode = true
+        await store.buildCountsTask?.value
+        let key = try #require(store.buildCountsRequestKey)
+        #expect(key.hasPrefix("committed|"))
+        #expect(store.buildLineStatistics[.baseline]?["app.swift"]?.delta == 1)
+        try fixture.write("app.swift", "let a = 0\n")
+        await store.refresh()
+        await store.buildCountsTask?.value
+        #expect(store.buildCountsRequestKey == key)
+        #expect(store.buildLineStatistics[.baseline]?["app.swift"]?.delta == 1)
+        let originalCounter = store.buildCounter
+        store.buildMode = false
+        #expect(store.buildCounter !== originalCounter)
+        #expect(store.buildLineStatistics.isEmpty)
     }
 
     @Test @MainActor func stagedAndWorkingEstimatesExcludeTestsWithoutChangingThePreferenceOrIndex() async throws {

@@ -9,7 +9,6 @@ import { xmlLanguage } from '@codemirror/lang-xml';
 import { StringStream } from '@codemirror/language';
 import { swift } from '@codemirror/legacy-modes/mode/swift';
 import { sCSS as scss } from '@codemirror/legacy-modes/mode/css';
-import { diffLines } from 'diff';
 
 const js = javascriptLanguage.parser.configure({ dialect: 'jsx' });
 const parsers = new Map([
@@ -18,15 +17,10 @@ const parsers = new Map([
     ['java', javaLanguage.parser], ['py', pythonLanguage.parser],
     ['xml', xmlLanguage.parser], ['svg', xmlLanguage.parser],
 ]);
-const cache = new Map<string, string>();
-let cacheBytes = 0;
-
 /** Uses actual emitted JS for TypeScript; other supported languages retain physical code lines. */
-export const normalizeBuildSource = (path: string, input: string): string => {
+export const countBuildLines = (path: string, input: string): number => {
+    if (!input) return 0;
     const extension = path.split('.').at(-1)?.toLowerCase() ?? '';
-    const key = extension + '\0' + input;
-    const cached = cache.get(key);
-    if (cached !== undefined) return cached;
     let source = input.replace(/\r\n?/g, '\n');
     let parser = parsers.get(extension);
     if (['ts', 'tsx', 'mts', 'cts'].includes(extension)) {
@@ -82,23 +76,7 @@ export const normalizeBuildSource = (path: string, input: string): string => {
         stripped += source.slice(cursor, start) + (breaks ? '\n'.repeat(breaks) : ' ');
         cursor = end;
     }
-    const normalized = (stripped + source.slice(cursor)).split('\n').map(line => line.trim()).filter(Boolean).join('\n');
-    const bytes = (key.length + normalized.length) * 2;
-    if (cache.size >= 128 || cacheBytes + bytes > 8 * 1024 * 1024) { cache.clear(); cacheBytes = 0; }
-    if (bytes <= 8 * 1024 * 1024) { cache.set(key, normalized); cacheBytes += bytes; }
-    return normalized;
+    return (stripped + source.slice(cursor)).split('\n').filter(line => line.trim()).length;
 };
 
-/** Compares complete normalized snapshots, so comments spanning a changed block stay classified correctly. */
-export const countBuildChanges = (path: string, before: string, after: string, oldPath = path): { additions: number; deletions: number } => {
-    const parts = diffLines(normalizeBuildSource(oldPath, before), normalizeBuildSource(path, after), { timeout: 100 });
-    if (!parts) throw new Error('Build estimate exceeded the diff time limit');
-    let additions = 0, deletions = 0;
-    for (const part of parts) {
-        if (part.added) additions += part.count;
-        if (part.removed) deletions += part.count;
-    }
-    return { additions, deletions };
-};
-
-Object.assign(globalThis, { debriefBuildCounts: countBuildChanges });
+Object.assign(globalThis, { debriefBuildLineCount: countBuildLines });

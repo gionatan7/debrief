@@ -43,6 +43,8 @@ final class WorkspaceStore {
         didSet {
             if oldValue != selectedRepositoryID {
                 clearSelection()
+                buildCounter = BuildLineCounter()
+                reviewBuildCounts = [:]
                 if activeReview?.repository != selectedRepositoryID {
                     clearReviewSelection()
                     isLoadingReview = reviewMode && currentRepositoryReview != nil
@@ -56,10 +58,9 @@ final class WorkspaceStore {
     var lineStatistics: [Comparison: [String: LineChangeStats]] = [:]
     var buildLineStatistics: [Comparison: [String: LineChangeStats]] = [:]
     var reviewBuildCounts: [String: ReviewBuildLineCounts] = [:]
-    @ObservationIgnored let buildCounter = BuildLineCounter()
+    @ObservationIgnored var buildCounter = BuildLineCounter()
     @ObservationIgnored var buildCountsTask: Task<Void, Never>?
     @ObservationIgnored var buildCountsRequestKey: String?
-    @ObservationIgnored var buildLineStatisticsKey: String?
     @ObservationIgnored private var statisticsTask: Task<Void, Never>?
     var selectedChangeID: FileChange.ID? {
         didSet {
@@ -229,7 +230,6 @@ final class WorkspaceStore {
         statisticsTask?.cancel()
         lineStatistics = [:]
         buildLineStatistics = [:]
-        buildLineStatisticsKey = nil
         buildCountsTask?.cancel(); buildCountsRequestKey = nil
         documentCache.removeAll()
         documentCacheOrder.removeAll()
@@ -969,7 +969,12 @@ final class WorkspaceStore {
                     guard let self, self.fileLoadRequest == loadRequest, self.fileListKey == request else { return }
                     // Keep the last counts visible during refresh, then replace every scope together.
                     if self.lineStatistics != statistics { self.lineStatistics = statistics }
-                    if !self.reviewMode { self.buildCountsRequestKey = nil; self.buildLineStatisticsKey = nil; self.scheduleBuildCounts() }
+                    if !self.reviewMode {
+                        if GitService.comparisonTarget(self.comparison, in: repository, includeUncommitted: include) == nil {
+                            self.buildCountsRequestKey = nil
+                        }
+                        self.scheduleBuildCounts()
+                    }
                 } catch { return }
             }
         } catch is CancellationError { return }

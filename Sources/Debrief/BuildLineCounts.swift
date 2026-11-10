@@ -5,32 +5,178 @@ import DebriefControl
 /// The compiler is loaded only in Build mode, confined to this serial background actor.
 actor BuildLineCounter {
     private var context: JSContext?
+    private enum Measurement {
+        case text(Int), binary, unavailable
+
+        func change(to after: Measurement) -> LineChangeStats {
+            if case .binary = self { return LineChangeStats(isBinary: true, isApproximate: true) }
+            if case .binary = after { return LineChangeStats(isBinary: true, isApproximate: true) }
+            guard case .text(let before) = self, case .text(let after) = after else {
+                return LineChangeStats(isApproximate: true, isUnavailable: true)
+            }
+            return LineChangeStats(additions: max(0, after - before), deletions: max(0, before - after), isApproximate: true)
+        }
+    }
+    private struct CacheEntry {
+        let measurement: Measurement
+        var used: UInt64
+    }
+    static let maximumCacheBytes = 8 * 1024 * 1024
+    static let maximumCacheEntries = 4096
+    private var cache: [BuildSource: CacheEntry] = [:]
+    private(set) var cacheBytes = 0
+    private var usage: UInt64 = 0
+    var cachedSourceCount: Int { cache.count }
+
+    private func cached(_ source: BuildSource) -> Measurement? {
+        guard var entry = cache[source] else { return nil }
+        usage &+= 1
+        entry.used = usage
+        cache[source] = entry
+        return entry.measurement
+    }
+
+    private func remember(_ value: Measurement, for source: BuildSource) {
+        let cost = source.cacheCost
+        guard cost > 0, cost <= Self.maximumCacheBytes, cache[source] == nil else { return }
+        if cache.count >= Self.maximumCacheEntries || cacheBytes + cost > Self.maximumCacheBytes {
+            // Evict a group of old entries so a large refresh cannot trigger a sort for every insertion.
+            for key in cache.keys.sorted(by: { cache[$0]!.used < cache[$1]!.used }) {
+                if cache.count < Self.maximumCacheEntries * 3 / 4,
+                   cacheBytes + cost <= Self.maximumCacheBytes * 3 / 4 { break }
+                cache.removeValue(forKey: key)
+                cacheBytes -= key.cacheCost
+            }
+        }
+        usage &+= 1
+        cache[source] = CacheEntry(measurement: value, used: usage)
+        cacheBytes += cost
+    }
+
+    private func measure(path: String, text: String) -> Measurement {
+        if text.isEmpty { return .text(0) }
+        do {
+            if context == nil {
+                guard let url = Bundle.module.url(forResource: "build-counts", withExtension: "js", subdirectory: "Resources"),
+                      let engine = JSContext() else { return .unavailable }
+                engine.evaluateScript(try String(contentsOf: url, encoding: .utf8))
+                guard engine.exception == nil else { return .unavailable }
+                context = engine
+            }
+            guard let context else { return .unavailable }
+            context.exception = nil
+            let result = context.objectForKeyedSubscript("debriefBuildLineCount")?.call(withArguments: [path, text])
+            guard context.exception == nil, let result, result.isNumber else { return .unavailable }
+            return .text(Int(result.toInt32()))
+        } catch { return .unavailable }
+    }
+
+    private func measure(path: String, data: Data) -> Measurement {
+        guard !data.contains(0), let text = String(data: data, encoding: .utf8) else { return .binary }
+        return measure(path: path, text: text)
+    }
 
     func count(_ document: DiffDocument, oldPath: String? = nil) -> LineChangeStats {
         if document.images != nil || ImageContent.supports(document.path) || document.notice?.hasPrefix("Binary") == true {
             return LineChangeStats(isBinary: true, isApproximate: true)
         }
         guard document.notice == nil else { return LineChangeStats(isApproximate: true, isUnavailable: true) }
-        do {
-            if context == nil {
-                guard let url = Bundle.module.url(forResource: "build-counts", withExtension: "js", subdirectory: "Resources"),
-                      let engine = JSContext() else { throw ControlError("Build counter is unavailable.") }
-                engine.evaluateScript(try String(contentsOf: url, encoding: .utf8))
-                guard engine.exception == nil else { throw ControlError("Build counter could not load.") }
-                context = engine
-            }
-            guard let context else { throw ControlError("Build counter is unavailable.") }
-            context.exception = nil
-            let result = context.objectForKeyedSubscript("debriefBuildCounts")?.call(withArguments: [document.path, document.original, document.modified, oldPath ?? document.path])
-            guard context.exception == nil, let values = result?.toDictionary(),
-                  let added = values["additions"] as? NSNumber, let removed = values["deletions"] as? NSNumber else {
-                throw ControlError("This source could not be estimated.")
-            }
-            return LineChangeStats(additions: added.intValue, deletions: removed.intValue, isApproximate: true)
-        } catch { return LineChangeStats(isApproximate: true, isUnavailable: true) }
+        return measure(path: oldPath ?? document.path, text: document.original)
+            .change(to: measure(path: document.path, text: document.modified))
     }
 
-    func release() { context = nil }
+    func liveCounts(in repository: Repository, sections: [ChangeSection], baseline: String?, includeUncommitted: Bool)
+        async throws -> [Comparison: [String: LineChangeStats]] {
+        var results: [Comparison: [String: LineChangeStats]] = [:]
+        var pairs: [(comparison: Comparison, path: String, before: BuildSource, after: BuildSource)] = []
+        var measurements: [BuildSource: Measurement] = [.missing: .text(0), .unavailable: .unavailable]
+        var blobSources: [(source: BuildSource, reference: String)] = []
+        var pending = Set<BuildSource>()
+        for section in sections {
+            for change in section.changes {
+                try Task.checkCancellation()
+                let file = change.file
+                if ImageContent.supports(file.path) || file.originalPath.map(ImageContent.supports) == true {
+                    results[section.comparison, default: [:]][file.path] = LineChangeStats(isBinary: true, isApproximate: true)
+                    continue
+                }
+                if file.isSubmodule {
+                    results[section.comparison, default: [:]][file.path] = LineChangeStats(isApproximate: true, isUnavailable: true)
+                    continue
+                }
+                let pair = BuildSource.pair(for: file, in: repository, comparison: section.comparison,
+                                            baseline: baseline, includeUncommitted: includeUncommitted)
+                pairs.append((section.comparison, file.path, pair.before, pair.after))
+                for source in [pair.before, pair.after] where measurements[source] == nil {
+                    if let value = cached(source) {
+                        measurements[source] = value
+                    } else if case .blob(let reference, _) = source {
+                        if pending.insert(source).inserted { blobSources.append((source, reference)) }
+                    } else if case .working(let path, _) = source {
+                        if let data = try? GitService.workingFile(path, repository: repository),
+                           BuildSource.workingFile(path, in: repository) == source {
+                            let value = measure(path: path, data: data)
+                            measurements[source] = value
+                            remember(value, for: source)
+                        } else { measurements[source] = .unavailable }
+                    }
+                }
+            }
+        }
+        for start in stride(from: 0, to: blobSources.count, by: 256) {
+            try Task.checkCancellation()
+            let sources = blobSources[start..<min(start + 256, blobSources.count)]
+            let infos = try await GitService.buildBlobInfo(sources.map(\.reference), in: repository)
+            var batch: [Blob] = []
+            var bytes = 0
+            for (request, info) in zip(sources, infos) {
+                switch info {
+                case .missing: measurements[request.source] = .text(0); remember(.text(0), for: request.source)
+                case .unavailable: measurements[request.source] = .unavailable; remember(.unavailable, for: request.source)
+                case let .blob(id, size):
+                    if !batch.isEmpty, bytes + size + 256 > 8 * 1024 * 1024 {
+                        for (source, value) in try await measureBatch(batch, in: repository) { measurements[source] = value }
+                        batch.removeAll(keepingCapacity: true)
+                        bytes = 0
+                    }
+                    batch.append(Blob(source: request.source, id: id, size: size))
+                    bytes += size + 256
+                }
+            }
+            if !batch.isEmpty {
+                for (source, value) in try await measureBatch(batch, in: repository) { measurements[source] = value }
+            }
+        }
+        for (comparison, path, before, after) in pairs {
+            try Task.checkCancellation()
+            results[comparison, default: [:]][path] = (measurements[before] ?? .unavailable)
+                .change(to: measurements[after] ?? .unavailable)
+        }
+        return results
+    }
+
+    private struct Blob {
+        let source: BuildSource
+        let id: String
+        let size: Int
+    }
+
+    private func measureBatch(_ batch: [Blob], in repository: Repository) async throws -> [(BuildSource, Measurement)] {
+        let bodies = try await GitService.buildBlobs(batch.map { ($0.id, $0.size) }, in: repository)
+        return try zip(batch, bodies).map { entry, data in
+            try Task.checkCancellation()
+            guard case .blob(_, let path) = entry.source else { return (entry.source, .unavailable) }
+            let value = measure(path: path, data: data)
+            remember(value, for: entry.source)
+            return (entry.source, value)
+        }
+    }
+
+    func release() {
+        context = nil
+        cache.removeAll()
+        cacheBytes = 0
+    }
 }
 
 struct ReviewBuildLineCounts {
@@ -98,14 +244,29 @@ extension WorkspaceStore {
     /// Coalesces refreshes and keeps parsing/replay away from the UI actor.
     func scheduleBuildCounts() {
         let reviews = reviewMode ? reviewGroups : []
-        let key = buildMode ? (reviewMode ? reviews.map { $0.id + $0.buildCountsKey }.joined(separator: "|") : fileListKey) : "off"
+        let repository = repository, sections = changeSections, baseline = resolvedBaseline, include = includeUncommitted
+        let key: String
+        if !buildMode {
+            key = "off"
+        } else if reviewMode {
+            key = "review|" + reviews.map { $0.id + $0.buildCountsKey }.joined(separator: "|")
+        } else if let repository, let baseline,
+                  let target = GitService.comparisonTarget(comparison, in: repository, includeUncommitted: include) {
+            key = "committed|\(comparison.rawValue)|\(baseline)|\(target)"
+        } else {
+            key = fileListKey
+        }
         guard key != buildCountsRequestKey else { return }
         buildCountsRequestKey = key
         buildCountsTask?.cancel()
-        guard buildMode else { buildCountsTask = Task { await buildCounter.release() }; return }
-        if !reviewMode, buildLineStatisticsKey == key { buildCountsTask = nil; return }
+        guard buildMode else {
+            buildCountsTask = nil
+            buildCounter = BuildLineCounter()
+            buildLineStatistics = [:]
+            reviewBuildCounts = [:]
+            return
+        }
         let counter = buildCounter, library = reviewLibrary
-        let repository = repository, sections = changeSections, baseline = resolvedBaseline, include = includeUncommitted
         let cached = reviewBuildCounts
         buildCountsTask = Task { [weak self] in
             do {
@@ -133,21 +294,14 @@ extension WorkspaceStore {
                     let current = Set(reviews.map(\.id))
                     self.reviewBuildCounts = results.filter { current.contains($0.key) }
                 } else if let repository {
-                    var results: [Comparison: [String: LineChangeStats]] = [:]
-                    for section in sections {
-                        for change in section.changes {
-                            try Task.checkCancellation()
-                            let document = try await GitService.document(change.file, in: repository, comparison: section.comparison, baseline: baseline, includeUncommitted: include)
-                            results[section.comparison, default: [:]][change.file.path] = await counter.count(document, oldPath: section.comparison == .unstaged ? nil : change.file.originalPath)
-                        }
-                    }
+                    let results = try await counter.liveCounts(in: repository, sections: sections, baseline: baseline, includeUncommitted: include)
                     guard let self, self.buildMode, self.buildCountsRequestKey == key, !Task.isCancelled else { return }
-                    self.buildLineStatistics = results
-                    self.buildLineStatisticsKey = key
+                    if self.buildLineStatistics != results { self.buildLineStatistics = results }
                 }
             } catch is CancellationError { }
             catch {
-                guard let self, self.buildCountsRequestKey == key else { return }
+                guard let self, self.buildCountsRequestKey == key, !Task.isCancelled else { return }
+                self.buildCountsRequestKey = nil
                 // A failed source read never masquerades as a raw or zero build estimate.
                 let unavailable = LineChangeStats(isApproximate: true, isUnavailable: true)
                 if reviews.isEmpty {

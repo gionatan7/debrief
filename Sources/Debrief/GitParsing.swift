@@ -63,6 +63,8 @@ enum GitParsing {
                     worktreeStatus: String(fields[1].suffix(1)),
                     isSubmodule: fields[2].hasPrefix("S")
                 )
+                let indexObjectID = fields[kind == "u" ? 8 : 7]
+                if indexObjectID.contains(where: { $0 != "0" }) { file.indexObjectID = indexObjectID }
                 if kind == "2", index < records.count {
                     file.originalPath = records[index]
                     index += 1

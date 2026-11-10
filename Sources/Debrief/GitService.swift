@@ -187,7 +187,7 @@ enum GitService {
         return Data(output.data[start..<(start + size)])
     }
 
-    private static func workingFile(_ path: String, repository: Repository, maximumSize: Int = maximumFileSize) throws -> Data? {
+    static func workingFile(_ path: String, repository: Repository, maximumSize: Int = maximumFileSize) throws -> Data? {
         let url = URL(fileURLWithPath: repository.directory).appendingPathComponent(path)
         let manager = FileManager.default
         let attributes: [FileAttributeKey: Any]

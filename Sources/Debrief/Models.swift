@@ -54,6 +54,7 @@ struct ChangedFile: Equatable, Identifiable, Sendable {
     var indexStatus: String = "."
     var worktreeStatus: String = "."
     var isSubmodule = false
+    var indexObjectID: String?
 
     var name: String { (path as NSString).lastPathComponent }
     var parent: String { (path as NSString).deletingLastPathComponent }
