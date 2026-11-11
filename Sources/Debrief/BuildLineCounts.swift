@@ -2,6 +2,8 @@ import Foundation
 import JavaScriptCore
 import DebriefControl
 
+typealias BuildFileCounts = [Comparison: [String: LineChangeStats]]
+
 /// The compiler is loaded only in Build mode, confined to this serial background actor.
 actor BuildLineCounter {
     private var context: JSContext?
@@ -85,67 +87,97 @@ actor BuildLineCounter {
             .change(to: measure(path: document.path, text: document.modified))
     }
 
-    func liveCounts(in repository: Repository, sections: [ChangeSection], baseline: String?, includeUncommitted: Bool)
-        async throws -> [Comparison: [String: LineChangeStats]] {
-        var results: [Comparison: [String: LineChangeStats]] = [:]
+    func liveCounts(in repository: Repository, sections: [ChangeSection], baseline: String?, includeUncommitted: Bool,
+                    prioritizing selected: FileChange.ID? = nil,
+                    onProgress: (@MainActor @Sendable (BuildFileCounts, Int) -> Void)? = nil) async throws -> BuildFileCounts {
+        var changes = sections.flatMap(\.changes)
+        if let index = changes.firstIndex(where: { $0.id == selected }), index > 0 {
+            changes.insert(changes.remove(at: index), at: 0)
+        }
+        var results: BuildFileCounts = [:]
+        var start = 0
+        while start < changes.count {
+            try Task.checkCancellation()
+            // Make the first result quick while keeping subsequent Git reads batched.
+            let end = min(start + (start == 0 ? 8 : 48), changes.count)
+            let batch = changes[start..<end]
+            let counts: BuildFileCounts
+            do {
+                counts = try await countBatch(batch, in: repository, baseline: baseline, includeUncommitted: includeUncommitted)
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                var unavailable: BuildFileCounts = [:]
+                let measurement = LineChangeStats(isApproximate: true, isUnavailable: true)
+                for change in batch {
+                    unavailable[change.comparison, default: [:]][change.file.path] = measurement
+                }
+                counts = unavailable
+            }
+            for (comparison, files) in counts {
+                results[comparison, default: [:]].merge(files) { _, new in new }
+            }
+            if end < changes.count { await onProgress?(counts, end) }
+            start = end
+        }
+        return results
+    }
+
+    private func countBatch(_ changes: ArraySlice<FileChange>, in repository: Repository, baseline: String?,
+                            includeUncommitted: Bool) async throws -> BuildFileCounts {
+        var results: BuildFileCounts = [:]
         var pairs: [(comparison: Comparison, path: String, before: BuildSource, after: BuildSource)] = []
         var measurements: [BuildSource: Measurement] = [.missing: .text(0), .unavailable: .unavailable]
         var blobSources: [(source: BuildSource, reference: String)] = []
         var pending = Set<BuildSource>()
-        for section in sections {
-            for change in section.changes {
-                try Task.checkCancellation()
-                let file = change.file
-                if ImageContent.supports(file.path) || file.originalPath.map(ImageContent.supports) == true {
-                    results[section.comparison, default: [:]][file.path] = LineChangeStats(isBinary: true, isApproximate: true)
-                    continue
-                }
-                if file.isSubmodule {
-                    results[section.comparison, default: [:]][file.path] = LineChangeStats(isApproximate: true, isUnavailable: true)
-                    continue
-                }
-                let pair = BuildSource.pair(for: file, in: repository, comparison: section.comparison,
-                                            baseline: baseline, includeUncommitted: includeUncommitted)
-                pairs.append((section.comparison, file.path, pair.before, pair.after))
-                for source in [pair.before, pair.after] where measurements[source] == nil {
-                    if let value = cached(source) {
+        for change in changes {
+            try Task.checkCancellation()
+            let file = change.file
+            if ImageContent.supports(file.path) || file.originalPath.map(ImageContent.supports) == true {
+                results[change.comparison, default: [:]][file.path] = LineChangeStats(isBinary: true, isApproximate: true)
+                continue
+            }
+            if file.isSubmodule {
+                results[change.comparison, default: [:]][file.path] = LineChangeStats(isApproximate: true, isUnavailable: true)
+                continue
+            }
+            let pair = BuildSource.pair(for: file, in: repository, comparison: change.comparison,
+                                        baseline: baseline, includeUncommitted: includeUncommitted)
+            pairs.append((change.comparison, file.path, pair.before, pair.after))
+            for source in [pair.before, pair.after] where measurements[source] == nil {
+                if let value = cached(source) {
+                    measurements[source] = value
+                } else if case .blob(let reference, _) = source {
+                    if pending.insert(source).inserted { blobSources.append((source, reference)) }
+                } else if case .working(let path, _) = source {
+                    if let data = try? GitService.workingFile(path, repository: repository),
+                       BuildSource.workingFile(path, in: repository) == source {
+                        let value = measure(path: path, data: data)
                         measurements[source] = value
-                    } else if case .blob(let reference, _) = source {
-                        if pending.insert(source).inserted { blobSources.append((source, reference)) }
-                    } else if case .working(let path, _) = source {
-                        if let data = try? GitService.workingFile(path, repository: repository),
-                           BuildSource.workingFile(path, in: repository) == source {
-                            let value = measure(path: path, data: data)
-                            measurements[source] = value
-                            remember(value, for: source)
-                        } else { measurements[source] = .unavailable }
-                    }
+                        remember(value, for: source)
+                    } else { measurements[source] = .unavailable }
                 }
             }
         }
-        for start in stride(from: 0, to: blobSources.count, by: 256) {
-            try Task.checkCancellation()
-            let sources = blobSources[start..<min(start + 256, blobSources.count)]
-            let infos = try await GitService.buildBlobInfo(sources.map(\.reference), in: repository)
-            var batch: [Blob] = []
-            var bytes = 0
-            for (request, info) in zip(sources, infos) {
-                switch info {
-                case .missing: measurements[request.source] = .text(0); remember(.text(0), for: request.source)
-                case .unavailable: measurements[request.source] = .unavailable; remember(.unavailable, for: request.source)
-                case let .blob(id, size):
-                    if !batch.isEmpty, bytes + size + 256 > 8 * 1024 * 1024 {
-                        for (source, value) in try await measureBatch(batch, in: repository) { measurements[source] = value }
-                        batch.removeAll(keepingCapacity: true)
-                        bytes = 0
-                    }
-                    batch.append(Blob(source: request.source, id: id, size: size))
-                    bytes += size + 256
+        let infos = try await GitService.buildBlobInfo(blobSources.map(\.reference), in: repository)
+        var batch: [Blob] = []
+        var bytes = 0
+        for (request, info) in zip(blobSources, infos) {
+            switch info {
+            case .missing: measurements[request.source] = .text(0); remember(.text(0), for: request.source)
+            case .unavailable: measurements[request.source] = .unavailable; remember(.unavailable, for: request.source)
+            case let .blob(id, size):
+                if !batch.isEmpty, bytes + size + 256 > 8 * 1024 * 1024 {
+                    for (source, value) in try await measureBatch(batch, in: repository) { measurements[source] = value }
+                    batch.removeAll(keepingCapacity: true)
+                    bytes = 0
                 }
+                batch.append(Blob(source: request.source, id: id, size: size))
+                bytes += size + 256
             }
-            if !batch.isEmpty {
-                for (source, value) in try await measureBatch(batch, in: repository) { measurements[source] = value }
-            }
+        }
+        if !batch.isEmpty {
+            for (source, value) in try await measureBatch(batch, in: repository) { measurements[source] = value }
         }
         for (comparison, path, before, after) in pairs {
             try Task.checkCancellation()
@@ -243,34 +275,50 @@ extension WorkspaceStore {
 
     /// Coalesces refreshes and keeps parsing/replay away from the UI actor.
     func scheduleBuildCounts() {
-        let reviews = reviewMode ? reviewGroups : []
+        let showingReviews = reviewMode
+        let reviews = showingReviews ? reviewGroups : []
         let repository = repository, sections = changeSections, baseline = resolvedBaseline, include = includeUncommitted
+        let target = repository.flatMap { GitService.comparisonTarget(comparison, in: $0, includeUncommitted: include) }
+        let liveScope = "\(repository?.id ?? "")|\(comparison.rawValue)|\(baseline ?? "")|\(target ?? "")|\(include)"
         let key: String
         if !buildMode {
             key = "off"
-        } else if reviewMode {
+        } else if showingReviews {
             key = "review|" + reviews.map { $0.id + $0.buildCountsKey }.joined(separator: "|")
-        } else if let repository, let baseline,
-                  let target = GitService.comparisonTarget(comparison, in: repository, includeUncommitted: include) {
-            key = "committed|\(comparison.rawValue)|\(baseline)|\(target)"
+        } else if baseline != nil, target != nil {
+            key = "committed|\(liveScope)"
         } else {
             key = fileListKey
         }
         guard key != buildCountsRequestKey else { return }
         buildCountsRequestKey = key
         buildCountsTask?.cancel()
+        buildCountProgress = nil
         guard buildMode else {
             buildCountsTask = nil
             buildCounter = BuildLineCounter()
             buildLineStatistics = [:]
+            buildLineStatisticsScope = nil
             reviewBuildCounts = [:]
             return
         }
+        if !showingReviews, buildLineStatisticsScope != liveScope {
+            buildLineStatistics = [:]
+            buildLineStatisticsScope = liveScope
+        }
+        let total = sections.reduce(0) { $0 + $1.changes.count }
+        if !showingReviews, repository != nil, total > 0 { buildCountProgress = (0, total) }
+        let selected = selectedChangeID
         let counter = buildCounter, library = reviewLibrary
         let cached = reviewBuildCounts
         buildCountsTask = Task { [weak self] in
+            defer {
+                if let self, self.buildCountsRequestKey == key, !Task.isCancelled {
+                    self.buildCountProgress = nil
+                }
+            }
             do {
-                if !reviews.isEmpty {
+                if showingReviews {
                     var results = cached
                     for review in reviews {
                         try Task.checkCancellation()
@@ -294,13 +342,23 @@ extension WorkspaceStore {
                     let current = Set(reviews.map(\.id))
                     self.reviewBuildCounts = results.filter { current.contains($0.key) }
                 } else if let repository {
-                    let results = try await counter.liveCounts(in: repository, sections: sections, baseline: baseline, includeUncommitted: include)
+                    let results = try await counter.liveCounts(in: repository, sections: sections, baseline: baseline,
+                                                               includeUncommitted: include, prioritizing: selected) { [weak self] counts, completed in
+                        guard let self, self.buildCountsRequestKey == key, !Task.isCancelled else { return }
+                        var updated = self.buildLineStatistics
+                        for (comparison, files) in counts {
+                            updated[comparison, default: [:]].merge(files) { _, new in new }
+                        }
+                        if self.buildLineStatistics != updated { self.buildLineStatistics = updated }
+                        self.buildCountProgress = (completed, total)
+                    }
                     guard let self, self.buildMode, self.buildCountsRequestKey == key, !Task.isCancelled else { return }
                     if self.buildLineStatistics != results { self.buildLineStatistics = results }
                 }
             } catch is CancellationError { }
             catch {
                 guard let self, self.buildCountsRequestKey == key, !Task.isCancelled else { return }
+                self.buildCountProgress = nil
                 self.buildCountsRequestKey = nil
                 // A failed source read never masquerades as a raw or zero build estimate.
                 let unavailable = LineChangeStats(isApproximate: true, isUnavailable: true)

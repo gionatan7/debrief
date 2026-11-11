@@ -56,11 +56,13 @@ final class WorkspaceStore {
         didSet { if oldValue != files { updateFileSections() } }
     }
     var lineStatistics: [Comparison: [String: LineChangeStats]] = [:]
-    var buildLineStatistics: [Comparison: [String: LineChangeStats]] = [:]
+    var buildLineStatistics: BuildFileCounts = [:]
+    var buildCountProgress: (completed: Int, total: Int)?
     var reviewBuildCounts: [String: ReviewBuildLineCounts] = [:]
     @ObservationIgnored var buildCounter = BuildLineCounter()
     @ObservationIgnored var buildCountsTask: Task<Void, Never>?
     @ObservationIgnored var buildCountsRequestKey: String?
+    @ObservationIgnored var buildLineStatisticsScope: String?
     @ObservationIgnored private var statisticsTask: Task<Void, Never>?
     var selectedChangeID: FileChange.ID? {
         didSet {
@@ -230,6 +232,8 @@ final class WorkspaceStore {
         statisticsTask?.cancel()
         lineStatistics = [:]
         buildLineStatistics = [:]
+        buildLineStatisticsScope = nil
+        buildCountProgress = nil
         buildCountsTask?.cancel(); buildCountsRequestKey = nil
         documentCache.removeAll()
         documentCacheOrder.removeAll()

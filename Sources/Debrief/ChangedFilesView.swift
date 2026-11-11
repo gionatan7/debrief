@@ -135,8 +135,8 @@ struct ChangedFilesView: View {
                             Spacer()
                             if store.reviewMode {
                                 LineChangeBadge(stats: store.reviewStatistics(proposalID: store.selectedProposalID))
-                            } else if let stats = store.changeStatistics(for: section.comparison) {
-                                LineChangeBadge(stats: stats).help(store.excludesTestsFromTotals
+                            } else if let counts = statistics[section.comparison] {
+                                LineChangeBadge(stats: store.totalLineStatistics(counts)).help(store.excludesTestsFromTotals
                                     ? "Total line changes excluding test files, including files hidden by the filter"
                                     : "Total line changes in this comparison, including files hidden by the filter")
                             }
@@ -195,6 +195,16 @@ struct ChangedFilesView: View {
             Divider()
             HStack {
                 Text("\(fileCount) files")
+                if let progress = store.buildCountProgress {
+                    HStack(spacing: 5) {
+                        ProgressView().controlSize(.small)
+                        Text("\(progress.completed)/\(progress.total)").monospacedDigit()
+                    }
+                    .help("Calculating Build line counts")
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel("Calculating Build line counts")
+                    .accessibilityValue("\(progress.completed) of \(progress.total) files")
+                }
                 Spacer()
                 if !store.reviewMode, let repository = store.repository, repository.changes.contains(where: \.isConflicted) {
                     Label("Conflicts", systemImage: "exclamationmark.triangle").foregroundStyle(.orange)

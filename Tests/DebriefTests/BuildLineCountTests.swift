@@ -92,6 +92,32 @@ import DebriefControl
         #expect(await counter.cachedSourceCount == 0)
     }
 
+    @Test @MainActor func branchCountsPublishTheSelectedFileBeforeTheFullComparison() async throws {
+        let fixture = try await Fixture()
+        try fixture.write("base.txt", "base\n")
+        try await fixture.commit()
+        let base = try #require(try await fixture.repository().head)
+        for index in 0..<12 { try fixture.write("file-\(index).txt", "added\n") }
+        try fixture.write("theme.scss", "// comment\n$surface: #fff;\n")
+        try fixture.write("invalid.ts", "const value: = ;")
+        try await fixture.commit()
+        let repository = try await fixture.repository()
+        let files = try await GitService.files(in: repository, comparison: .branch, baseline: base, includeUncommitted: false)
+        let sections = ChangeSection.sections(for: files, comparison: .branch)
+        let selected = FileChange.ID(path: "theme.scss", comparison: .branch)
+        var progress = [Int]()
+        let counts = try await BuildLineCounter().liveCounts(in: repository, sections: sections, baseline: base,
+                                                            includeUncommitted: false, prioritizing: selected) { batch, completed in
+            progress.append(completed)
+            #expect(batch[.branch]?["theme.scss"]?.delta == 1)
+            #expect(batch[.branch]?.count == completed)
+        }
+        #expect(progress.count == 1 && progress[0] < files.count)
+        #expect(counts[.branch]?.count == files.count)
+        #expect(counts[.branch]?["invalid.ts"]?.isUnavailable == true)
+        #expect(counts[.branch]?["file-9.txt"]?.delta == 1)
+    }
+
     @Test @MainActor func committedComparisonKeepsItsRequestAcrossWorkingTreeRefreshes() async throws {
         let fixture = try await Fixture()
         try fixture.write("app.swift", "let a = 1\n")
@@ -102,7 +128,9 @@ import DebriefControl
         try await store.openPath(fixture.workspace.path)
         await store.selectComparison(.baseline, baseline: "HEAD~1", includeUncommitted: false)
         store.buildMode = true
+        #expect(store.buildCountProgress?.total == 1)
         await store.buildCountsTask?.value
+        #expect(store.buildCountProgress == nil)
         let key = try #require(store.buildCountsRequestKey)
         #expect(key.hasPrefix("committed|"))
         #expect(store.buildLineStatistics[.baseline]?["app.swift"]?.delta == 1)
