@@ -34,6 +34,11 @@ struct ReviewDetail: View {
     @State private var explanation: ReviewNotePresentation?
     @State private var hoverDismissTask: Task<Void, Never>?
 
+    private var supportsMarkdown: Bool { MarkdownImageSource.supportsDocument(store.selectedReviewFile?.path) }
+    private var showingMarkdown: Bool {
+        supportsMarkdown && store.markdownPreview && store.reviewDocument != nil && store.reviewDocument?.notice == nil
+    }
+
     private struct ReviewNotePresentation: Identifiable {
         let id: String
         let anchor: CGRect
@@ -67,6 +72,7 @@ struct ReviewDetail: View {
             }
             .onChange(of: store.selectedReviewFileID) { dismissHover() }
             .onChange(of: store.selectedProposalID) { dismissHover() }
+            .onChange(of: showingMarkdown) { if showingMarkdown { dismissHover() } }
             .onChange(of: store.reviewTab) { dismissHover() }
             .onDisappear { dismissHover() }
     }
@@ -82,15 +88,20 @@ struct ReviewDetail: View {
                     Label("Screenshots (\(store.visibleReviewEvidence.count))", systemImage: "photo.on.rectangle")
                 }.buttonStyle(.borderless).help("Open screenshot gallery").accessibilityLabel("Open screenshot gallery")
                 CopyPromptMenu(store: store)
+                if supportsMarkdown {
+                    MarkdownPreviewToggle(isOn: $store.markdownPreview)
+                        .disabled(store.reviewDocument == nil || store.reviewDocument?.notice != nil)
+                }
                 Picker("Diff layout", selection: $store.unified) {
                     Text("Split").tag(false); Text("Unified").tag(true)
                 }.labelsHidden().pickerStyle(.segmented).frame(width: 132)
-                    .disabled(store.reviewDocument.map { $0.changeKind != .modified } ?? false)
+                    .disabled(showingMarkdown || store.reviewDocument.map { $0.changeKind != .modified } == true)
                 Toggle(isOn: $store.collapseUnchanged) { Image(systemName: "arrow.down.right.and.arrow.up.left") }
                     .toggleStyle(IconToggleStyle()).help("Collapse Unchanged Regions").accessibilityLabel("Collapse Unchanged Regions")
-                    .disabled(store.reviewDocument.map { $0.changeKind != .modified } ?? false)
+                    .disabled(showingMarkdown || store.reviewDocument.map { $0.changeKind != .modified } == true)
                 Toggle(isOn: $store.wrap) { Image(systemName: "arrow.turn.down.left") }
                     .toggleStyle(IconToggleStyle()).help("Wrap lines").accessibilityLabel("Wrap lines")
+                    .disabled(showingMarkdown)
             }
             .padding(.horizontal, 14).frame(height: 46).background(Color(reviewHex: palette.panel))
             Divider()
@@ -136,7 +147,11 @@ struct ReviewDetail: View {
                 showHover(id, anchor: anchor)
             }, onHoverBlock: { showHover($0, anchor: $1) }, onEndHover: scheduleHoverDismiss,
                         onVisibleBlock: { store.selectReviewBlock($0, reveal: false) }) { store.reviewError = $0 }
-            if let document = store.reviewDocument, document.images != nil {
+                .accessibilityHidden(showingMarkdown)
+                .allowsHitTesting(!showingMarkdown)
+            if showingMarkdown, let document = store.reviewDocument {
+                MarkdownPreview(document: document)
+            } else if let document = store.reviewDocument, document.images != nil {
                 ImageFilePreview(document: document).background(Color(reviewHex: palette.background))
             } else if let notice = store.reviewDocument?.notice {
                 ContentUnavailableView("File-level change", systemImage: "doc", description: Text(notice))

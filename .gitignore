@@ -9,3 +9,4 @@ LocalData/
 *.profraw
 Sources/Debrief/Resources/diff.js
 Sources/Debrief/Resources/build-counts.js
+Sources/Debrief/Resources/markdown.js

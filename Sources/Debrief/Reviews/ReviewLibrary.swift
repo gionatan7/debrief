@@ -156,7 +156,19 @@ actor ReviewLibrary {
             return DiffDocument(path: file.path, original: fileChange.before, modified: fileChange.after,
                                originalLabel: "Before proposal", modifiedLabel: "After proposal", notice: file.notice, changeKind: changeKind)
         }
-        return DiffDocument(path: file.path, original: before, modified: after, originalLabel: "Captured original", modifiedLabel: "Captured result", notice: file.notice, changeKind: changeKind)
+        var document = DiffDocument(path: file.path, original: before, modified: after, originalLabel: "Captured original",
+                                    modifiedLabel: "Captured result", notice: file.notice, changeKind: changeKind)
+        if MarkdownImageSource.supportsDocument(file.path), let comparison = Comparison(rawValue: review.comparison) {
+            let beforeCommit = comparison.usesBase ? review.baseline : comparison == .unstaged ? nil : review.head
+            if let beforeCommit {
+                document.markdownBefore = MarkdownImageSource(directory: review.repository, documentPath: file.oldPath ?? file.path,
+                                                              revision: .commit(beforeCommit))
+            }
+            if comparison == .branch, let head = review.head {
+                document.markdownAfter = MarkdownImageSource(directory: review.repository, documentPath: file.path, revision: .commit(head))
+            }
+        }
+        return document
     }
 
     func content(_ reviewID: String, _ fileID: String, side: String) throws -> String {

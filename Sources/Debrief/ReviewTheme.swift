@@ -23,7 +23,7 @@ enum ReviewTheme: String, CaseIterable, Identifiable, Sendable {
     }
 }
 
-struct ReviewPalette: Decodable, Sendable {
+struct ReviewPalette: Decodable, Equatable, Sendable {
     let dark: Bool
     let background: String
     let foreground: String

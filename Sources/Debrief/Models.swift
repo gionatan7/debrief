@@ -231,6 +231,8 @@ struct DiffDocument: Equatable, Encodable, Sendable {
     var modifiedDigest: String?
     var images: ImageComparison?
     var changeKind: DiffChangeKind = .modified
+    var markdownBefore: MarkdownImageSource?
+    var markdownAfter: MarkdownImageSource?
 }
 
 struct BuildLineEstimate: Equatable, Encodable, Sendable {

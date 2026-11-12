@@ -9,24 +9,32 @@ struct DiffPane: View {
         let status = store.selectedChange?.status ?? ""
         let selectedKind: DiffChangeKind = ["A", "U"].contains(status) ? .added : status == "D" ? .deleted : .modified
         let changeKind = store.isLoadingDiff ? selectedKind : store.document?.changeKind ?? selectedKind
+        let supportsMarkdown = MarkdownImageSource.supportsDocument(store.selectedFile?.path)
+        let showingMarkdown = supportsMarkdown && store.markdownPreview && store.document != nil
+            && store.document?.notice == nil && !store.isLoadingDiff && store.diffError == nil
         VStack(spacing: 0) {
             HStack(spacing: 12) {
                 DiffFileTitle(path: store.selectedFile?.path ?? "Changes", changeKind: changeKind)
                 if let stats = store.selectedFileStatistics { LineChangeBadge(stats: stats, filePath: store.selectedFile?.path) }
                 Spacer(minLength: 8)
                 CopyPromptMenu(store: store)
+                if supportsMarkdown {
+                    MarkdownPreviewToggle(isOn: $store.markdownPreview)
+                        .disabled(store.document == nil || store.document?.notice != nil)
+                }
                 Picker("Diff layout", selection: $store.unified) {
                     Text("Split").tag(false)
                     Text("Unified").tag(true)
                 }
                 .labelsHidden().pickerStyle(.segmented).frame(width: 132)
-                .disabled(changeKind != .modified)
+                .disabled(changeKind != .modified || showingMarkdown)
                 Toggle(isOn: $store.collapseUnchanged) { Image(systemName: "arrow.down.right.and.arrow.up.left") }
                     .toggleStyle(IconToggleStyle()).help("Toggle Collapse Unchanged Regions")
                     .accessibilityLabel("Collapse Unchanged Regions")
-                    .disabled(changeKind != .modified)
+                    .disabled(changeKind != .modified || showingMarkdown)
                 Toggle(isOn: $store.wrap) { Image(systemName: "arrow.turn.down.left") }
                     .toggleStyle(IconToggleStyle()).help("Wrap long lines").accessibilityLabel("Wrap lines")
+                    .disabled(showingMarkdown)
                 HStack(spacing: 6) {
                     Button { store.navigate(-1) } label: { Image(systemName: "chevron.up") }
                         .help("Previous change (⌥↑)").accessibilityLabel("Previous change")
@@ -34,13 +42,14 @@ struct DiffPane: View {
                         .help("Next change (⌥↓)").accessibilityLabel("Next change")
                 }
                 .buttonStyle(.borderless)
+                .disabled(showingMarkdown)
                 Button { store.revealFile() } label: { Image(systemName: "folder") }
                     .buttonStyle(.borderless).help("Reveal in Finder").accessibilityLabel("Reveal in Finder")
                     .disabled(store.selectedFile == nil)
             }
             .padding(.horizontal, 14).frame(height: 46).background(Color(reviewHex: palette.panel))
             Divider()
-            if let document = store.document, document.notice == nil {
+            if let document = store.document, document.notice == nil, !showingMarkdown {
                 HStack(spacing: 0) {
                     Text(document.changeKind == .added ? document.modifiedLabel : document.originalLabel)
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -62,7 +71,11 @@ struct DiffPane: View {
                     store.diffError = error
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                if let document = store.document, document.images != nil, !store.isLoadingDiff {
+                .accessibilityHidden(showingMarkdown)
+                .allowsHitTesting(!showingMarkdown)
+                if showingMarkdown, let document = store.document {
+                    MarkdownPreview(document: document)
+                } else if let document = store.document, document.images != nil, !store.isLoadingDiff {
                     ImageFilePreview(document: document)
                         .background(Color(reviewHex: palette.background))
                 } else if store.isLoadingDiff {

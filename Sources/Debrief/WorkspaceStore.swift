@@ -56,6 +56,7 @@ final class WorkspaceStore {
         didSet { if oldValue != files { updateFileSections() } }
     }
     var lineStatistics: [Comparison: [String: LineChangeStats]] = [:]
+    var markdownPreview = false
     var buildLineStatistics: BuildFileCounts = [:]
     var buildCountProgress: (completed: Int, total: Int)?
     var reviewBuildCounts: [String: ReviewBuildLineCounts] = [:]

@@ -125,13 +125,17 @@ enum GitService {
                 originalContent = try await blob(originalPath, revision: originalRevision, repository: repository, conflicted: file.isConflicted, maximumSize: maximumSize)
             }
             let modifiedContent: Data?
+            let modifiedImageRevision: MarkdownImageSource.Revision
             if let target = comparisonTarget(comparison, in: repository, includeUncommitted: includeUncommitted) {
                 document.modifiedLabel = "HEAD (" + String(target.prefix(8)) + ")"
+                modifiedImageRevision = .commit(target)
                 modifiedContent = try await blob(file.path, revision: target, repository: repository, conflicted: false, maximumSize: maximumSize)
             } else if comparison == .staged {
                 document.modifiedLabel = "Index"
+                modifiedImageRevision = .index
                 modifiedContent = try await blob(file.path, revision: nil, repository: repository, conflicted: file.isConflicted, maximumSize: maximumSize)
             } else {
+                modifiedImageRevision = .workingTree
                 modifiedContent = try workingFile(file.path, repository: repository, maximumSize: maximumSize)
             }
             document.changeKind = DiffChangeKind(originalExists: originalContent != nil, modifiedExists: modifiedContent != nil)
@@ -155,13 +159,23 @@ enum GitService {
             }
             document.original = before
             document.modified = after
+            if MarkdownImageSource.supportsDocument(file.path) {
+                if originalContent != nil {
+                    document.markdownBefore = MarkdownImageSource(directory: repository.directory, documentPath: originalPath,
+                                                                  revision: originalRevision.map(MarkdownImageSource.Revision.commit) ?? .index)
+                }
+                if modifiedContent != nil {
+                    document.markdownAfter = MarkdownImageSource(directory: repository.directory, documentPath: file.path,
+                                                                 revision: modifiedImageRevision)
+                }
+            }
         } catch let error as RepositoryError where error.message.hasPrefix("Preview limited") {
             document.notice = error.message
         }
         return document
     }
 
-    private static func blob(_ path: String, revision: String?, repository: Repository, conflicted: Bool, maximumSize: Int) async throws -> Data? {
+    static func blob(_ path: String, revision: String?, repository: Repository, conflicted: Bool, maximumSize: Int) async throws -> Data? {
         let object = revision.map { $0 + ":" + path } ?? ((conflicted ? ":2:" : ":") + path)
         // NUL framing preserves newline-containing paths; one process returns metadata and bytes.
         let output = try await CommandRunner.run("/usr/bin/git", ["--no-optional-locks", "--literal-pathspecs", "-C", repository.directory,

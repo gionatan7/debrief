@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; img-src debrief-image:; base-uri 'none'; form-action 'none'">
+    <title>Markdown preview</title>
+    <style>
+        :root { color-scheme: light dark; background: var(--background, Canvas); color: var(--foreground, CanvasText); --added: #318347; --removed: #c23c44; }
+        :root[data-dark] { --added: #68b877; --removed: #e6777c; }
+        body { margin: 0; font: 14px/1.6 system-ui, sans-serif; }
+        main { display: flex; height: 100vh; }
+        section { display: flex; flex-direction: column; flex: 1; min-width: 0; }
+        section + section { border-inline-start: 1px solid var(--border); }
+        header { background: var(--panel); border-bottom: 1px solid var(--border); padding: 6px 14px; font-size: 11px; }
+        .markdown-scroll-region { display: flex; flex: 1; min-height: 0; }
+        article { flex: 1; min-width: 0; overflow: auto; padding: 20px clamp(16px, 4vw, 42px) 40px; overflow-wrap: anywhere; }
+        .markdown-change-overview { position: relative; flex: 0 0 8px; background: var(--panel); }
+        .markdown-change-overview button { position: absolute; inset-inline: 1px; width: 6px; border: 0; padding: 0; cursor: pointer; }
+        .markdown-change-overview [data-change="added"] { background: var(--added); }
+        .markdown-change-overview [data-change="removed"] { background: var(--removed); }
+        .markdown-change-overview button:focus-visible { outline: 1px solid var(--foreground); outline-offset: -1px; }
+        .markdown-body > :first-child { margin-top: 0; }
+        [data-block-change="added"], [data-word-change="added"] { --change: var(--added); }
+        [data-block-change="removed"], [data-word-change="removed"] { --change: var(--removed); }
+        [data-block-change] { box-shadow: -3px 0 0 var(--change); }
+        mark[data-word-change] { color: inherit; background: color-mix(in srgb, var(--change) 28%, transparent); border-radius: 2px; }
+        h1, h2, h3, h4, h5, h6 { line-height: 1.25; margin: 1.35em 0 .55em; }
+        h1, h2 { border-bottom: 1px solid var(--border); padding-bottom: .3em; }
+        a { color: var(--accent); }
+        img { max-width: 100%; height: auto; }
+        pre, code { background: var(--panel); border-radius: 4px; }
+        code { padding: .12em .3em; font: .9em ui-monospace, monospace; }
+        pre { padding: 12px; overflow: auto; }
+        pre code { padding: 0; }
+        blockquote { margin-inline: 0; padding-inline: 14px; border-inline-start: 3px solid var(--border); }
+        hr { border: 0; border-top: 1px solid var(--border); }
+        table { display: block; max-width: 100%; overflow: auto; border-collapse: collapse; }
+        th, td { border: 1px solid var(--border); padding: 5px 10px; }
+        th { background: var(--panel); }
+    </style>
+</head>
+<body><main id="preview"></main><script src="markdown.js"></script></body>
+</html>
