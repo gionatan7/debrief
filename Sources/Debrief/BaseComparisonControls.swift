@@ -13,11 +13,20 @@ struct BaseComparisonControls: View {
     var body: some View {
         HStack(spacing: 12) {
             Button { showingPicker.toggle() } label: {
-                Label("Base: " + baseLabel, systemImage: store.comparison == .branch ? "arrow.triangle.branch" : "point.topleft.down.to.point.bottomright.curvepath")
-                    .lineLimit(1).frame(maxWidth: 280, alignment: .leading)
+                HStack(spacing: 8) {
+                    Label("Base: " + baseLabel, systemImage: store.comparison == .branch ? "arrow.triangle.branch" : "point.topleft.down.to.point.bottomright.curvepath")
+                        .lineLimit(1).truncationMode(.middle)
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 9, weight: .semibold))
+                        .accessibilityHidden(true)
+                }
+                .frame(maxWidth: 280)
             }
-            .buttonStyle(.borderless)
+            .buttonStyle(.bordered)
+            .controlSize(.regular)
             .help(store.comparison == .branch ? "Compare from the common ancestor with \(store.baselineReference)" : "Compare from \(store.baselineReference)")
+            .accessibilityLabel("Comparison base")
+            .accessibilityValue(baseLabel)
             .accessibilityIdentifier("comparison-base")
             .popover(isPresented: $showingPicker, arrowEdge: .bottom) {
                 ComparisonBasePicker(store: store) { showingPicker = false }
