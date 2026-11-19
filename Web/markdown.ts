@@ -1,5 +1,5 @@
 import { Marked } from 'marked';
-import { compareMarkdown, synchronizeMarkdownScroll } from './markdownDiff';
+import { attachMarkdownFolds, compareMarkdown, synchronizeMarkdownScroll } from './markdownDiff';
 
 const escapeHTML = (text: string) => text.replaceAll('&', '&amp;').replaceAll('<', '&lt;')
     .replaceAll('>', '&gt;').replaceAll('"', '&quot;').replaceAll("'", '&#39;');
@@ -29,11 +29,13 @@ export const renderMarkdown = (source: string, imageKey?: string): string => {
 type Preview = {
     sides: { label: string; source: string; imageKey?: string }[];
     palette: { background: string; foreground: string; panel: string; border: string; accent: string; dark: boolean };
+    collapseUnchanged: boolean;
 };
 
 let disconnectScroll: (() => void) | undefined;
+let setFolds: ((collapsed: boolean) => void) | undefined;
 
-export const showMarkdown = ({ sides, palette }: Preview) => {
+export const showMarkdown = ({ sides, palette, collapseUnchanged }: Preview) => {
     const root = document.documentElement.style;
     root.colorScheme = palette.dark ? 'dark' : 'light';
     document.documentElement.toggleAttribute('data-dark', palette.dark);
@@ -42,6 +44,7 @@ export const showMarkdown = ({ sides, palette }: Preview) => {
     }
     disconnectScroll?.();
     disconnectScroll = undefined;
+    setFolds = undefined;
     const scrollAreas: HTMLElement[] = [], bodies: HTMLElement[] = [];
     document.getElementById('preview')?.replaceChildren(...sides.map(({ label, source, imageKey }) => {
         const pane = document.createElement('section');
@@ -63,9 +66,11 @@ export const showMarkdown = ({ sides, palette }: Preview) => {
         return pane;
     }));
     if (scrollAreas.length === 2) {
-        const blocks = compareMarkdown(bodies[0], bodies[1], sides[0].imageKey, sides[1].imageKey);
-        disconnectScroll = synchronizeMarkdownScroll([scrollAreas[0], scrollAreas[1]], [bodies[0], bodies[1]], blocks);
+        const { pairs, unchanged } = compareMarkdown(bodies[0], bodies[1], sides[0].imageKey, sides[1].imageKey);
+        setFolds = attachMarkdownFolds(unchanged);
+        setFolds(collapseUnchanged);
+        disconnectScroll = synchronizeMarkdownScroll([scrollAreas[0], scrollAreas[1]], [bodies[0], bodies[1]], pairs);
     }
 };
 
-Object.assign(globalThis, { debriefMarkdown: showMarkdown });
+Object.assign(globalThis, { debriefMarkdown: showMarkdown, debriefCollapseMarkdown: (collapsed: boolean) => setFolds?.(collapsed) });

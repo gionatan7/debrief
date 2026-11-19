@@ -76,6 +76,7 @@ struct MarkdownPreviewToggle: View {
 
 struct MarkdownPreview: NSViewRepresentable {
     let document: DiffDocument
+    let collapseUnchanged: Bool
     @Environment(\.reviewPalette) private var palette
 
     func makeCoordinator() -> Coordinator { Coordinator() }
@@ -96,7 +97,7 @@ struct MarkdownPreview: NSViewRepresentable {
     }
 
     func updateNSView(_ view: WKWebView, context: Context) {
-        context.coordinator.update(view, document: document, palette: palette)
+        context.coordinator.update(view, document: document, palette: palette, collapseUnchanged: collapseUnchanged)
     }
 
     static func dismantleNSView(_ view: WKWebView, coordinator: Coordinator) {
@@ -110,12 +111,21 @@ struct MarkdownPreview: NSViewRepresentable {
         private var ready = false
         private var lastDocument: DiffDocument?
         private var lastPalette: ReviewPalette?
+        private var collapseUnchanged = false
         private var imageSources: [String: MarkdownImageSource] = [:]
         private var imageTasks: [ObjectIdentifier: Task<Void, Never>] = [:]
         private var sides: [[String: String]] = []
 
-        func update(_ view: WKWebView, document: DiffDocument, palette: ReviewPalette) {
-            guard document != lastDocument || palette != lastPalette else { return }
+        func update(_ view: WKWebView, document: DiffDocument, palette: ReviewPalette, collapseUnchanged: Bool) {
+            let collapseChanged = self.collapseUnchanged != collapseUnchanged
+            self.collapseUnchanged = collapseUnchanged
+            guard document != lastDocument || palette != lastPalette else {
+                if ready, collapseChanged {
+                    view.callAsyncJavaScript("globalThis.debriefCollapseMarkdown(collapseUnchanged)",
+                                             arguments: ["collapseUnchanged": collapseUnchanged], in: nil, in: .page) { _ in }
+                }
+                return
+            }
             if document != lastDocument {
                 lastDocument = document
                 imageSources = [:]
@@ -146,8 +156,9 @@ struct MarkdownPreview: NSViewRepresentable {
             guard ready, let palette = lastPalette else { return }
             let colors: [String: Any] = ["background": palette.background, "foreground": palette.foreground,
                                          "panel": palette.panel, "border": palette.border, "accent": palette.accent, "dark": palette.dark]
-            view.callAsyncJavaScript("globalThis.debriefMarkdown({ sides, palette })",
-                                     arguments: ["sides": sides, "palette": colors], in: nil, in: .page) { _ in }
+            view.callAsyncJavaScript("globalThis.debriefMarkdown({ sides, palette, collapseUnchanged })",
+                                     arguments: ["sides": sides, "palette": colors, "collapseUnchanged": collapseUnchanged],
+                                     in: nil, in: .page) { _ in }
         }
 
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {

@@ -98,7 +98,7 @@ struct ReviewDetail: View {
                     .disabled(showingMarkdown || store.reviewDocument.map { $0.changeKind != .modified } == true)
                 Toggle(isOn: $store.collapseUnchanged) { Image(systemName: "arrow.down.right.and.arrow.up.left") }
                     .toggleStyle(IconToggleStyle()).help("Collapse Unchanged Regions").accessibilityLabel("Collapse Unchanged Regions")
-                    .disabled(showingMarkdown || store.reviewDocument.map { $0.changeKind != .modified } == true)
+                    .disabled(store.reviewDocument.map { $0.changeKind != .modified } == true)
                 Toggle(isOn: $store.wrap) { Image(systemName: "arrow.turn.down.left") }
                     .toggleStyle(IconToggleStyle()).help("Wrap lines").accessibilityLabel("Wrap lines")
                     .disabled(showingMarkdown)
@@ -150,7 +150,7 @@ struct ReviewDetail: View {
                 .accessibilityHidden(showingMarkdown)
                 .allowsHitTesting(!showingMarkdown)
             if showingMarkdown, let document = store.reviewDocument {
-                MarkdownPreview(document: document)
+                MarkdownPreview(document: document, collapseUnchanged: store.collapseUnchanged)
             } else if let document = store.reviewDocument, document.images != nil {
                 ImageFilePreview(document: document).background(Color(reviewHex: palette.background))
             } else if let notice = store.reviewDocument?.notice {

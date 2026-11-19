@@ -21,6 +21,13 @@
         .markdown-change-overview [data-change="removed"] { background: var(--removed); }
         .markdown-change-overview button:focus-visible { outline: 1px solid var(--foreground); outline-offset: -1px; }
         .markdown-body > :first-child { margin-top: 0; }
+        .markdown-body [hidden] { display: none !important; }
+        .markdown-fold { list-style: none; margin: 14px 0; }
+        .markdown-fold button {
+            width: 100%; padding: 5px 12px; border: 1px solid var(--border); border-radius: 4px;
+            background: var(--panel); color: var(--foreground); text-align: start; font: inherit; font-size: 12px; cursor: pointer;
+        }
+        .markdown-fold button:hover, .markdown-fold button:focus-visible { border-color: var(--accent); }
         [data-block-change="added"], [data-word-change="added"] { --change: var(--added); }
         [data-block-change="removed"], [data-word-change="removed"] { --change: var(--removed); }
         [data-block-change] { box-shadow: -3px 0 0 var(--change); }

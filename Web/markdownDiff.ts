@@ -78,12 +78,13 @@ const compareWords = (before: HTMLElement, after: HTMLElement): boolean => {
     return true;
 };
 
-export const compareMarkdown = (before: HTMLElement, after: HTMLElement, beforeKey?: string, afterKey?: string): BlockPair[] => {
+export const compareMarkdown = (before: HTMLElement, after: HTMLElement, beforeKey?: string, afterKey?: string) => {
     const oldBlocks = blocksIn(before), newBlocks = blocksIn(after);
     const parts = diffArrays(oldBlocks.map(block => blockKey(block, beforeKey)),
         newBlocks.map(block => blockKey(block, afterKey)), { timeout: 100 });
-    if (!parts) return [];
     const pairs: BlockPair[] = [];
+    const unchanged: BlockPair[][] = [];
+    if (!parts) return { pairs, unchanged };
     let removed: HTMLElement[] = [], added: HTMLElement[] = [];
     let oldIndex = 0, newIndex = 0;
     const wordDeadline = performance.now() + 80;
@@ -107,11 +108,75 @@ export const compareMarkdown = (before: HTMLElement, after: HTMLElement, beforeK
             newIndex += part.value.length;
         } else {
             finishChange();
-            for (let index = 0; index < part.value.length; index++) pairs.push([oldBlocks[oldIndex++], newBlocks[newIndex++]]);
+            const run: BlockPair[] = [];
+            for (let index = 0; index < part.value.length; index++) {
+                const pair: BlockPair = [oldBlocks[oldIndex++], newBlocks[newIndex++]];
+                pairs.push(pair);
+                run.push(pair);
+            }
+            unchanged.push(run);
         }
     }
     finishChange();
-    return pairs;
+    return { pairs, unchanged };
+};
+
+export const attachMarkdownFolds = (unchanged: BlockPair[][]) => {
+    const folds: ((collapsed: boolean) => void)[] = [];
+    const numberedLists = new Set<HTMLOListElement>();
+    const addFold = (pairs: BlockPair[]) => {
+        const panes = ([0, 1] as const).map(side => {
+            const blocks = pairs.map(pair => pair[side]);
+            for (const block of blocks) {
+                const list = block.parentElement;
+                if (!(list instanceof HTMLOListElement) || numberedLists.has(list)) continue;
+                // Hidden items and the placeholder would otherwise change the visible list numbers.
+                let number = list.start;
+                for (const item of Array.from(list.children) as HTMLLIElement[]) item.value = number++;
+                numberedLists.add(list);
+            }
+            const placeholder = document.createElement(blocks[0].matches('li') ? 'li' : 'div');
+            placeholder.className = 'markdown-fold';
+            placeholder.hidden = true;
+            const button = document.createElement('button');
+            button.type = 'button';
+            button.textContent = `${blocks.length} unchanged blocks`;
+            button.setAttribute('aria-label', `Show ${blocks.length} unchanged blocks`);
+            placeholder.append(button);
+            blocks[0].before(placeholder);
+            return { blocks, placeholder, button };
+        });
+        const setCollapsed = (collapsed: boolean) => {
+            for (const { blocks, placeholder } of panes) {
+                for (const block of blocks) block.hidden = collapsed;
+                placeholder.hidden = !collapsed;
+            }
+        };
+        for (const { blocks, button } of panes) {
+            button.addEventListener('click', () => {
+                const moveFocus = document.activeElement === button;
+                setCollapsed(false);
+                if (moveFocus) {
+                    blocks[0].tabIndex = -1;
+                    blocks[0].focus({ preventScroll: true });
+                }
+            });
+        }
+        folds.push(setCollapsed);
+    };
+
+    for (const run of unchanged) {
+        let start = 0;
+        for (let end = 0; end <= run.length; end++) {
+            // The same image URL can point to different bytes in the two revisions.
+            if (end < run.length && !run[end].some(block => block.querySelector('img'))) continue;
+            if (end - start >= 8) addFold(run.slice(start + 2, end - 2));
+            start = end + 1;
+        }
+    }
+    return (collapsed: boolean) => {
+        for (const fold of folds) fold(collapsed);
+    };
 };
 
 export const matchingScrollPosition = (position: number, anchors: ScrollAnchor[], side: 0 | 1): number => {
@@ -174,6 +239,7 @@ export const synchronizeMarkdownScroll = (panes: [HTMLElement, HTMLElement], bod
         const afterOrigin = after.getBoundingClientRect().top - after.scrollTop;
         const points: ScrollAnchor[] = [[0, 0]];
         for (const [oldBlock, newBlock] of pairs) {
+            if (oldBlock.hidden || newBlock.hidden) continue;
             const x = oldBlock.getBoundingClientRect().top - beforeOrigin;
             const y = newBlock.getBoundingClientRect().top - afterOrigin;
             const [lastX, lastY] = points[points.length - 1];

@@ -31,7 +31,7 @@ struct DiffPane: View {
                 Toggle(isOn: $store.collapseUnchanged) { Image(systemName: "arrow.down.right.and.arrow.up.left") }
                     .toggleStyle(IconToggleStyle()).help("Toggle Collapse Unchanged Regions")
                     .accessibilityLabel("Collapse Unchanged Regions")
-                    .disabled(changeKind != .modified || showingMarkdown)
+                    .disabled(changeKind != .modified)
                 Toggle(isOn: $store.wrap) { Image(systemName: "arrow.turn.down.left") }
                     .toggleStyle(IconToggleStyle()).help("Wrap long lines").accessibilityLabel("Wrap lines")
                     .disabled(showingMarkdown)
@@ -74,7 +74,7 @@ struct DiffPane: View {
                 .accessibilityHidden(showingMarkdown)
                 .allowsHitTesting(!showingMarkdown)
                 if showingMarkdown, let document = store.document {
-                    MarkdownPreview(document: document)
+                    MarkdownPreview(document: document, collapseUnchanged: store.collapseUnchanged)
                 } else if let document = store.document, document.images != nil, !store.isLoadingDiff {
                     ImageFilePreview(document: document)
                         .background(Color(reviewHex: palette.background))
