@@ -1,0 +1,182 @@
+{
+  "@codemirror/autocomplete": {
+    "version": "6.20.3",
+    "url": "https://code.haverbeke.berlin/codemirror/autocomplete/archive/66587500a48805a4f43c7f5216ffce131b52dec2.tar.gz",
+    "sha256": "fe0768bb4b348bbcf8e8874d45500f1fd3c6d304e9d64526736cdd87a0c0b7b8"
+  },
+  "@codemirror/commands": {
+    "version": "6.11.1",
+    "url": "https://code.haverbeke.berlin/codemirror/commands/archive/5d2ddbbf485a7e8b17c69cf58ebaebf8e375036c.tar.gz",
+    "sha256": "c6e86b75678acaffe0fcbfc3ffdb5fc15ef8326dd8f72260df70ba94368ff818"
+  },
+  "@codemirror/lang-css": {
+    "version": "6.3.1",
+    "url": "https://codeload.github.com/codemirror/lang-css/tar.gz/253b0baa868d87d0a57fd9e1ac5415b20881ccaf",
+    "sha256": "e0a67ff3b720ba9f8189a9dcbbae2f45e4d0c3ea42047ec3ceb4edf9467b50d7"
+  },
+  "@codemirror/lang-html": {
+    "version": "6.4.12",
+    "url": "https://code.haverbeke.berlin/codemirror/lang-html/archive/de1fbd825c6f5b2a3d4c7a6bceba328b8e4ad036.tar.gz",
+    "sha256": "5a18f15767da8dcace28e921dfcdbd1976666866a8c48bade560d51c32c52504"
+  },
+  "@codemirror/lang-java": {
+    "version": "6.0.2",
+    "url": "https://codeload.github.com/codemirror/lang-java/tar.gz/a75c10204fccf9b42d1172208a5eb7799a54c11e",
+    "sha256": "f982937044eecccf52f99ea9ac546cb1bdaf1f1aff92d4006a2957959bc57a7b"
+  },
+  "@codemirror/lang-javascript": {
+    "version": "6.2.5",
+    "url": "https://codeload.github.com/codemirror/lang-javascript/tar.gz/a202a000e8d3d107d1c340db933d9f09a828308a",
+    "sha256": "d1d8633950a47af37932d9d0c07e5fa53ea401d4a5b4601f74516554d35196ba"
+  },
+  "@codemirror/lang-json": {
+    "version": "6.0.2",
+    "url": "https://codeload.github.com/codemirror/lang-json/tar.gz/ef0c630e5f3735f3c8c1c3d39ea10cde0046cc85",
+    "sha256": "f12b3de94272d43bf408214169636300761558eb570c4da8796dc356e8048786"
+  },
+  "@codemirror/lang-markdown": {
+    "version": "6.5.2",
+    "url": "https://code.haverbeke.berlin/codemirror/lang-markdown/archive/f90daf6e56a72f1cf8bbe10b07867f535d0ad2e4.tar.gz",
+    "sha256": "0b9599b1d290c9bc9b4093c72ecc38b1c7142cfa734bf14d0c73c0d630f58d17"
+  },
+  "@codemirror/lang-php": {
+    "version": "6.0.2",
+    "url": "https://codeload.github.com/codemirror/lang-php/tar.gz/ce25655e29f32714d3f9b7b3732084445821907d",
+    "sha256": "87e07e202aa5b0e61a713fefe91b608e951f9649a8c3f6a108d1c4d80aceb6a9"
+  },
+  "@codemirror/lang-python": {
+    "version": "6.2.1",
+    "url": "https://codeload.github.com/codemirror/lang-python/tar.gz/b29a2dd8f52bd1f3194d9a0d1d65631cda1c3c47",
+    "sha256": "4f749cf5f0bb82b0313ea09f7635f6de68d7e47b0985119262f9e3c977d8bb23"
+  },
+  "@codemirror/lang-xml": {
+    "version": "6.1.0",
+    "url": "https://codeload.github.com/codemirror/lang-xml/tar.gz/6fb53b56f59167def8d13f6838113c7f09c70984",
+    "sha256": "f81045d0593faef70764bff89c70a5330b080f4f27fa96ecf8bf6153dfa07648"
+  },
+  "@codemirror/language": {
+    "version": "6.12.4",
+    "url": "https://code.haverbeke.berlin/codemirror/language/archive/89974ce5d39539ce6c5cfea5278443fa9381cbf2.tar.gz",
+    "sha256": "73b9bdbf984380ab605f5f4d76d65e18bd332f4919a1a24ecd7b8149396b8dee"
+  },
+  "@codemirror/legacy-modes": {
+    "version": "6.5.1",
+    "url": "https://codeload.github.com/codemirror/legacy-modes/tar.gz/833d4615a608aed4027b039f0f0c68d04efa013b",
+    "sha256": "cc79bcb9d8d73ce772d0fd864209f0ff12331878530e053c07ae3cf2ea2c0fd4"
+  },
+  "@codemirror/merge": {
+    "version": "6.12.2",
+    "url": "https://code.haverbeke.berlin/codemirror/merge/archive/7bf4c68aac86cfe51da6ff97ecb4be133c91c763.tar.gz",
+    "sha256": "06fb426ed0ea56e4789a4d5a19e0c3ad011cad8c0e8ccaeee10caaf09940ef61"
+  },
+  "@codemirror/search": {
+    "version": "6.7.2",
+    "url": "https://code.haverbeke.berlin/codemirror/search/archive/4437667eaa9badaba21f151bfc0db8494de0fb81.tar.gz",
+    "sha256": "ceb25a85ae6d05583f1e9bff410a5f2b6bef9e861a26d6915da323990225f222"
+  },
+  "@codemirror/state": {
+    "version": "6.7.6",
+    "url": "https://code.haverbeke.berlin/codemirror/state/archive/651084c8a322b3a19b2bb3e00eee7d4a61d641af.tar.gz",
+    "sha256": "b671ce810884bd9e8d2ff63b3460aa89d7f2d547561c0e401f194c14a6652967"
+  },
+  "@codemirror/view": {
+    "version": "6.43.13",
+    "url": "https://code.haverbeke.berlin/codemirror/view/archive/59d70a1edbb9641161e34333f132cfd4be2e6596.tar.gz",
+    "sha256": "7cdec9d491802726193f5523de9eff927c8af16b0d4280fd8fe44542d9634948"
+  },
+  "@lezer/common": {
+    "version": "1.5.3",
+    "url": "https://code.haverbeke.berlin/lezer/common/archive/522b88439dc85638376b6bc835ce2eca170f0e6c.tar.gz",
+    "sha256": "e7e24b2363364c82a2f5fa1e1955b74a24fcca0e859cfa6f38aac0c31a2d2a04"
+  },
+  "@lezer/css": {
+    "version": "1.3.9",
+    "url": "https://code.haverbeke.berlin/lezer/css/archive/78087d942b033f4e5979ca12dfbea76ea2b881a5.tar.gz",
+    "sha256": "668c5d6833e01643d00d3a5697f222f740d09530dedf9b0e3b1fffe15e64bc37"
+  },
+  "@lezer/highlight": {
+    "version": "1.2.5",
+    "url": "https://code.haverbeke.berlin/lezer/highlight/archive/411321ba47cffc8845e79e1a3c773e0bcaf8b5b5.tar.gz",
+    "sha256": "304578f3ddef664bb8804b1a2af4425dde40f1a51b6791a7c9b834230519e17c"
+  },
+  "@lezer/html": {
+    "version": "1.3.13",
+    "url": "https://codeload.github.com/lezer-parser/html/tar.gz/36d7e20ef97982ed97e27ab63151326b8ed2ba53",
+    "sha256": "6223036742b3095422935347f40ccdb6d649b7a0bd35a0d60b2d0daf4e805952"
+  },
+  "@lezer/java": {
+    "version": "1.1.5",
+    "url": "https://code.haverbeke.berlin/lezer/java/archive/1a124978d8bfa782c2db5ec59cdff73648fd566d.tar.gz",
+    "sha256": "285f6bba0040ee97ab13506c60ca2dbb69b833018ffdebbcea573e042aecc039"
+  },
+  "@lezer/javascript": {
+    "version": "1.5.6",
+    "url": "https://code.haverbeke.berlin/lezer/javascript/archive/9855b3be37aca31f9723be7b00180fa3d2256c81.tar.gz",
+    "sha256": "cda062aec5c45bc0497c5321cdc3343e128f6057582dfa4d7f49201acd172f59"
+  },
+  "@lezer/json": {
+    "version": "1.0.3",
+    "url": "https://codeload.github.com/lezer-parser/json/tar.gz/a48f95d0d403b8b13f14d466216bf017dacd7a34",
+    "sha256": "86b94dceb842c231c29565f80138b48d077af08cb53de8d6bdf73db63c08de63"
+  },
+  "@lezer/lr": {
+    "version": "1.4.11",
+    "url": "https://code.haverbeke.berlin/lezer/lr/archive/22814e6ac99851b40c706f743b19f33bb076411a.tar.gz",
+    "sha256": "14a08c54f9e34c89e455da1787a878a9e0148c7efa2c900a686cadb46f442220"
+  },
+  "@lezer/markdown": {
+    "version": "1.8.0",
+    "url": "https://code.haverbeke.berlin/lezer/markdown/archive/8a36fdf39191fa7511f11a4fcf5edeb00c2896f7.tar.gz",
+    "sha256": "16ccf09e2ae68c571de1098ca4e57ccc418b165d0ef4cc6639b8fb835142aa58"
+  },
+  "@lezer/php": {
+    "version": "1.0.6",
+    "url": "https://code.haverbeke.berlin/lezer/php/archive/5222344cf05e15c86d5bd480e2d523e611a30be5.tar.gz",
+    "sha256": "e321b55a4070444dd17487ecfbcbe3ceea5468f768c3b1da4b74d29b8af967c9"
+  },
+  "@lezer/python": {
+    "version": "1.1.19",
+    "url": "https://code.haverbeke.berlin/lezer/python/archive/618b4614b865777a012de28944bae6655383c393.tar.gz",
+    "sha256": "27dd46fe2eaedf280f17852e1e40b81c5120075fe32b262750cb656c652cfab6"
+  },
+  "@lezer/xml": {
+    "version": "1.0.6",
+    "url": "https://codeload.github.com/lezer-parser/xml/tar.gz/99f043a01c6a034573cafd47f9cf3338744fea5e",
+    "sha256": "d963a12b9999a22a9ee08a70338d7a79724a18b2dddb0a81f3cc12ce5056626d"
+  },
+  "@marijn/find-cluster-break": {
+    "version": "1.0.4",
+    "url": "https://code.haverbeke.berlin/marijn/find-cluster-break/archive/098961685c964055851434a40cbffb815057cc06.tar.gz",
+    "sha256": "063aacdb1c0ec047a73e9213accd40d8079ec47eb032ed78d206a9dd2a1da2af"
+  },
+  "crelt": {
+    "version": "1.0.7",
+    "url": "https://code.haverbeke.berlin/marijn/crelt/archive/86f0f8a7ebc3a8655aa55c307e5f2d97c72c2d46.tar.gz",
+    "sha256": "29835d4b4b6bafd0371611ad01f218eea553a99e33c4f7d8121d4e208537b7ed"
+  },
+  "diff": {
+    "version": "9.0.0",
+    "url": "https://codeload.github.com/kpdecker/jsdiff/tar.gz/db0b12ace208da7fd741cf96d97f009347a9eaa8",
+    "sha256": "ac8d36206309bd5829b3246e7a075694ab90ce9f629f786a42c0ce6c9d4a42af"
+  },
+  "marked": {
+    "version": "18.1.3",
+    "url": "https://codeload.github.com/markedjs/marked/tar.gz/ba50aa95636ac8f97f46446bbfeb04592ed22216",
+    "sha256": "28d8c41d77620e6a40391d6248fbcbe82523dde0d6ebddd15b4eaf748da887d9"
+  },
+  "style-mod": {
+    "version": "4.1.4",
+    "url": "https://code.haverbeke.berlin/marijn/style-mod/archive/c90c6b05cb22b55eeaab6de045ad1b55a0275e6c.tar.gz",
+    "sha256": "8fafd2089215bd16949ba92c4ec8e6413f2a6bcc743d236d9d81c5c71e15b3ea"
+  },
+  "typescript": {
+    "version": "5.9.3",
+    "url": "https://codeload.github.com/microsoft/TypeScript/tar.gz/c63de15a992d37f0d6cec03ac7631872838602cb",
+    "sha256": "bfce164d0d86da62a2b79c2585a7e0fc08ff8d15ce9c87748a756de4960531e8"
+  },
+  "w3c-keyname": {
+    "version": "2.2.8",
+    "url": "https://codeload.github.com/marijnh/w3c-keyname/tar.gz/5ea93b04bb62230c7de4165e3a9b5c840f05cd44",
+    "sha256": "3f00a26dc9501e9d7577a022828bda4ad426906ec8bb6eb1083dbfa0bcfb1e79"
+  }
+}
