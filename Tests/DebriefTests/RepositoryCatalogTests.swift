@@ -110,6 +110,39 @@ import DebriefControl
         #expect(preferences?["repositories"] != nil && preferences?["projects"] == nil)
     }
 
+    @Test func listLabelsPersistAndClearingRestoresTheRepositoryName() async throws {
+        let fixture = try await Fixture(name: "sample")
+        try fixture.write("file.ts", "before\n")
+        try await fixture.commit()
+        let feature = fixture.root.appendingPathComponent("feature")
+        try await fixture.git(["worktree", "add", "-b", "feature", feature.path])
+        let data = fixture.root.appendingPathComponent("Data")
+        let store = WorkspaceStore(dataDirectory: data)
+        try await store.openPath(feature.path)
+        let entry = try #require(store.selectedCatalogRepository)
+        #expect(entry.label == nil && entry.displayName == "sample")
+
+        try await store.updateProject(entry.registrationID, name: entry.name, directory: entry.directory, label: "  Release work  ")
+        await store.refreshRepositoryCatalog(force: true)
+        #expect(store.selectedCatalogRepository?.displayName == "Release work")
+        #expect(store.repositoryTitle == "sample" && store.selectedCatalogWorktree?.id == feature.path)
+
+        let reopened = WorkspaceStore(dataDirectory: data)
+        await reopened.startup()
+        #expect(reopened.selectedCatalogRepository?.label == "Release work" && reopened.repository?.directory == feature.path)
+        // Location edits do not supply a label and preserve the existing value.
+        let control = AppControl(store: reopened, startServer: false)
+        let edit = await control.respond(try CLIArguments.parse(["repositories", "update", entry.id, "--directory", entry.directory]))
+        #expect(edit.ok && reopened.selectedCatalogRepository?.label == "Release work")
+
+        try await reopened.updateProject(entry.registrationID, name: entry.name, directory: entry.directory, label: " \n")
+        await reopened.refreshRepositoryCatalog(force: true)
+        #expect(reopened.selectedCatalogRepository?.label == nil && reopened.selectedCatalogRepository?.displayName == "sample")
+        let reset = WorkspaceStore(dataDirectory: data)
+        await reset.loadProjects()
+        #expect(reset.repositoryCatalog.first?.displayName == "sample")
+    }
+
     @Test func cliSelectsExactWorktreesAndUnregistersWithoutDeletingData() async throws {
         let fixture = try await Fixture()
         try fixture.write("file.ts", "before\n"); try await fixture.commit()

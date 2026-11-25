@@ -27,6 +27,8 @@ struct RepositoryCatalogEntry: Encodable, Equatable, Identifiable, Sendable {
     let directory: String
     var worktrees: [RepositoryWorktree]
     var registrationID: String
+    var label: String? = nil
+    var displayName: String { label ?? name }
     private enum CodingKeys: String, CodingKey { case id, name, directory, worktrees }
 }
 
@@ -159,7 +161,9 @@ extension WorkspaceStore {
                 let registrationID = source.flatMap { usedIDs.contains($0.id) ? nil : $0.id } ?? entry.id
                 usedIDs.insert(registrationID)
                 entries[index].registrationID = registrationID
-                registrations.append(WorkspaceProject(id: registrationID, name: entry.name, directory: entry.directory, commonDirectory: entry.id))
+                entries[index].label = source?.label
+                registrations.append(WorkspaceProject(id: registrationID, name: entry.name, directory: entry.directory,
+                                                      commonDirectory: entry.id, label: source?.label))
                 if assignments[entry.directory] == nil {
                     assignments[entry.directory] = origins[entry.id]?.compactMap { organization.assignments[$0.directory] }.first
                 }

@@ -336,11 +336,11 @@ final class WorkspaceStore {
         await refreshRepositoryCatalog(force: true)
     }
 
-    func openFolder() {
+    func addRepository() {
         let panel = NSOpenPanel()
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
-        panel.prompt = "Open"
+        panel.prompt = "Add"
         guard panel.runModal() == .OK, let url = panel.url else { return }
         Task { try? await openPath(url.path) }
     }
@@ -384,8 +384,8 @@ final class WorkspaceStore {
         savePreferences()
     }
 
-    func updateProject(_ id: String, name: String, directory: String) async throws {
-        guard let old = projects.first(where: { $0.id == id }) else { throw ControlError("Repository not found.") }
+    /// Omitting the label preserves it. An empty or whitespace-only label restores the Git name.
+    func updateProject(_ id: String, name: String, directory: String, label: String? = nil) async throws {
         let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty, name.utf8.count <= 512 else { throw ControlError("Repository names must contain 1–512 bytes.") }
         guard directory.hasPrefix("/"), (try? URL(fileURLWithPath: directory).resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true else {
@@ -393,8 +393,12 @@ final class WorkspaceStore {
         }
         let path = URL(fileURLWithPath: directory).resolvingSymlinksInPath().path
         guard try await GitService.root(at: path) == path else { throw ControlError("Choose a Git repository or worktree root.") }
+        guard let old = projects.first(where: { $0.id == id }) else { throw ControlError("Repository not found.") }
         guard !projects.contains(where: { $0.id != id && $0.directory == path }) else { throw ControlError("That repository is already registered.") }
-        let updated = WorkspaceProject(id: id, name: name, directory: path)
+        let label = label?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let updated = WorkspaceProject(id: id, name: name, directory: path,
+                                       commonDirectory: path == old.directory ? old.commonDirectory : nil,
+                                       label: label == "" ? nil : label ?? old.label)
         manualProjects = manualProjects.map { $0.id == id ? updated : $0 }
         projects = manualProjects
         if old.directory != path {

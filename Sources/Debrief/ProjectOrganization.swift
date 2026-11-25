@@ -25,7 +25,7 @@ extension WorkspaceStore {
     }
 
     func organizedProjects(groupID: String? = nil, all: Bool = false) -> [WorkspaceProject] {
-        let names = Dictionary(uniqueKeysWithValues: repositoryCatalog.map { ($0.registrationID, $0.name) })
+        let names = Dictionary(uniqueKeysWithValues: repositoryCatalog.map { ($0.registrationID, $0.displayName) })
         let ranks = projectOrganization.order.enumerated().reduce(into: [String: Int]()) { $0[$1.element] = $1.offset }
         let knownGroups = Set(projectOrganization.groups.map(\.id))
         return projects.filter { project in

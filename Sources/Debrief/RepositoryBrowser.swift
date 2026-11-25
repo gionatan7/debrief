@@ -93,7 +93,7 @@ struct RepositoryBrowser: View {
             .listStyle(.sidebar).scrollContentBackground(.hidden).scrollIndicators(.visible)
             .overlay {
                 if store.isLoadingProjects { ProgressView().controlSize(.small) }
-                else if store.repositoryCatalog.isEmpty { Text("Open a repository").foregroundStyle(.secondary) }
+                else if store.repositoryCatalog.isEmpty { Text("Add a repository").foregroundStyle(.secondary) }
             }
         }
         .alert(editingGroupID == nil ? "New group" : "Rename group", isPresented: $editingGroup) {
@@ -103,7 +103,7 @@ struct RepositoryBrowser: View {
             Button("Cancel", role: .cancel) { }
         }
         .sheet(item: $editingProject) { RepositoryEditor(store: store, project: $0) }
-        .confirmationDialog("Remove \(removingProject?.name ?? "repository") from Debrief?", isPresented: Binding(get: { removingProject != nil }, set: { if !$0 { removingProject = nil } }), titleVisibility: .visible) {
+        .confirmationDialog("Remove \(removingProject?.displayName ?? "repository") from Debrief?", isPresented: Binding(get: { removingProject != nil }, set: { if !$0 { removingProject = nil } }), titleVisibility: .visible) {
             if let project = removingProject {
                 Button("Remove Repository", role: .destructive) {
                     Task { do { try await store.removeCatalogRepository(project.id) } catch { projectActionError = error.localizedDescription } }
@@ -138,18 +138,18 @@ struct RepositoryBrowser: View {
                         }
                     } label: {
                         Button { openWorktree(main.id) } label: {
-                            rowLabel(entry.name, symbol: "shippingbox", selected: selectedParent)
+                            rowLabel(entry.displayName, symbol: "shippingbox", selected: selectedParent)
                         }
                         .buttonStyle(.plain)
                         .help("Open main worktree: \(main.directory)")
-                        .accessibilityLabel(entry.name)
+                        .accessibilityLabel(entry.displayName)
                         .accessibilityValue(selectedParent ? "Selected repository. Opens main worktree." : "Opens main worktree")
                         .accessibilityAddTraits(selectedParent ? .isSelected : [])
                         .accessibilityIdentifier("open-repository-\(entry.id)")
                     }
                     .listRowBackground(selectedParent ? Color(reviewHex: palette.selection) : .clear)
                 } else if let tree = entry.worktrees.first {
-                    worktreeRow(tree, title: entry.name, selected: selectedWorktreeID == tree.id)
+                    worktreeRow(tree, title: entry.displayName, selected: selectedWorktreeID == tree.id)
                 }
             }
             .contextMenu {
@@ -205,7 +205,7 @@ struct RepositoryBrowser: View {
     }
 
     private func matchesFilter(_ entry: RepositoryCatalogEntry) -> Bool {
-        filter.isEmpty || entry.name.localizedStandardContains(filter)
+        filter.isEmpty || entry.displayName.localizedStandardContains(filter) || entry.name.localizedStandardContains(filter)
             || entry.worktrees.contains { $0.directory.localizedStandardContains(filter) || $0.branch.localizedStandardContains(filter) }
     }
 
@@ -219,6 +219,7 @@ private struct RepositoryEditor: View {
     let project: RepositoryCatalogEntry
     @Environment(\.dismiss) private var dismiss
     @State private var directory: String
+    @State private var label: String
     @State private var saving = false
     @State private var saveError: String?
 
@@ -227,6 +228,7 @@ private struct RepositoryEditor: View {
         self.project = project
         // The sheet owns a one-time draft; cancellation leaves the catalog untouched.
         _directory = State(initialValue: project.directory)
+        _label = State(initialValue: project.label ?? "")
     }
 
     var body: some View {
@@ -243,6 +245,7 @@ private struct RepositoryEditor: View {
                         if panel.runModal() == .OK, let url = panel.url { directory = url.path }
                     }
                 }
+                TextField("Label (optional)", text: $label, prompt: Text(project.name))
             }
             if let saveError { Text(saveError).font(.caption).foregroundStyle(.red).textSelection(.enabled) }
             HStack {
@@ -251,7 +254,11 @@ private struct RepositoryEditor: View {
                 Button("Save") {
                     saving = true
                     Task {
-                        do { try await store.updateProject(project.registrationID, name: project.name, directory: directory); await store.refreshRepositoryCatalog(force: true); dismiss() }
+                        do {
+                            try await store.updateProject(project.registrationID, name: project.name, directory: directory, label: label)
+                            await store.refreshRepositoryCatalog(force: true)
+                            dismiss()
+                        }
                         catch { saveError = error.localizedDescription; saving = false }
                     }
                 }.keyboardShortcut(.defaultAction)

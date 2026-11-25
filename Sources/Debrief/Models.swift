@@ -6,6 +6,7 @@ struct WorkspaceProject: Codable, Hashable, Identifiable, Sendable {
     let name: String
     let directory: String
     var commonDirectory: String? = nil
+    var label: String? = nil
 }
 
 enum DirectoryNames {

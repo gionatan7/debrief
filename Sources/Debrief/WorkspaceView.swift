@@ -166,6 +166,12 @@ private struct WorkspaceSidebar: View {
                     Text("Repositories")
                         .font(.system(size: 13, weight: .semibold)).lineLimit(1)
                         .frame(maxWidth: .infinity, alignment: .leading)
+                    Button { store.addRepository() } label: {
+                        Label("Add Repository", systemImage: "plus").labelStyle(.iconOnly)
+                    }
+                    .buttonStyle(.borderless)
+                    .help("Add repository (⌘O)")
+                    .accessibilityIdentifier("add-repository")
                 } else {
                     RepositoryBackButton(title: store.repositoryTitle, palette: palette) { store.showProjects() }
                 }
@@ -186,10 +192,6 @@ private struct WorkspaceSidebar: View {
                         Text(branch).font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1)
                     }
                 }
-                Button { store.openFolder() } label: { Image(systemName: "folder.badge.plus") }
-                    .buttonStyle(.borderless)
-                    .help("Open repositories (⌘O)")
-                    .accessibilityLabel("Open Repository")
             }
             .padding(.horizontal, 12).frame(height: 46)
             Divider()
