@@ -96,7 +96,7 @@ enum GitService {
     }
 
     /// Loads Git blobs and working files using Git's symlink and rename semantics.
-    static func document(_ file: ChangedFile, in repository: Repository, comparison: Comparison, baseline: String?, recordDigests: Bool = false, includeUncommitted: Bool? = nil) async throws -> DiffDocument {
+    static func document(_ file: ChangedFile, in repository: Repository, comparison: Comparison, baseline: String?, recordDigests: Bool = false, includeUncommitted: Bool? = nil, targetCommit: String? = nil) async throws -> DiffDocument {
         var document = DiffDocument(path: file.path)
         let imageFile = ImageContent.supports(file.path)
         let maximumSize = imageFile ? ImageContent.maximumBytes : maximumFileSize
@@ -126,8 +126,9 @@ enum GitService {
             }
             let modifiedContent: Data?
             let modifiedImageRevision: MarkdownImageSource.Revision
-            if let target = comparisonTarget(comparison, in: repository, includeUncommitted: includeUncommitted) {
-                document.modifiedLabel = "HEAD (" + String(target.prefix(8)) + ")"
+            if let target = targetCommit ?? comparisonTarget(comparison, in: repository, includeUncommitted: includeUncommitted) {
+                let shortID = String(target.prefix(8))
+                document.modifiedLabel = targetCommit == nil ? "HEAD (\(shortID))" : shortID
                 modifiedImageRevision = .commit(target)
                 modifiedContent = try await blob(file.path, revision: target, repository: repository, conflicted: false, maximumSize: maximumSize)
             } else if comparison == .staged {

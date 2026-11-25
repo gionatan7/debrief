@@ -57,7 +57,8 @@ struct ReviewDetail: View {
                         } else if let error = store.reviewError {
                             ContentUnavailableView("Couldn’t open review", systemImage: "exclamationmark.triangle", description: Text(error))
                         } else {
-                            ContentUnavailableView("No reviews", systemImage: "text.bubble")
+                            ContentUnavailableView("No reviews", systemImage: "text.bubble",
+                                                   description: Text("Ask your AI assistant to create a review using the `debrief` skill."))
                         }
                     }
                 }

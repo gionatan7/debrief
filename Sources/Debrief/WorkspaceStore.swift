@@ -111,8 +111,12 @@ final class WorkspaceStore {
     var refreshVersion = 0
     var navigationRequest = 0
     var navigationDirection = 1
+    var browsingCommits = false
     var reviewMode = false {
-        didSet { if oldValue != reviewMode { scheduleBuildCounts() } }
+        didSet {
+            if reviewMode { browsingCommits = false }
+            if oldValue != reviewMode { scheduleBuildCounts() }
+        }
     }
     var reviewTab = "diff"
     var settingsTab = "appearance"
@@ -565,6 +569,7 @@ final class WorkspaceStore {
     }
 
     func selectComparison(_ value: Comparison, baseline: String? = nil, includeUncommitted include: Bool? = nil) async {
+        browsingCommits = false
         reviewMode = false
         var base = baseline
         if base == nil, value == .branch, comparison != .branch, let repository { base = await GitService.defaultComparisonBase(in: repository) }
@@ -576,6 +581,7 @@ final class WorkspaceStore {
     }
 
     func setReviewMode(_ enabled: Bool) async {
+        browsingCommits = false
         let preferredPath = reviewMode ? selectedReviewFile?.path : selectedFile?.path
         reviewMode = enabled
         if enabled {

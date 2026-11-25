@@ -5,30 +5,41 @@ struct WorkspaceView: View {
     @Bindable var store: WorkspaceStore
     @Environment(\.colorScheme) private var colorScheme
     @State private var columnVisibility: NavigationSplitViewVisibility = .automatic
+    @State private var history = CommitHistory()
 
     var body: some View {
         let palette = store.theme.palette(dark: colorScheme == .dark)
         NavigationSplitView(columnVisibility: $columnVisibility) {
-            WorkspaceSidebar(store: store)
+            WorkspaceSidebar(store: store, history: history)
                 .navigationSplitViewColumnWidth(min: 300, ideal: 420, max: 700)
                 .background(Color(reviewHex: palette.sidebar), ignoresSafeAreaEdges: .top)
                 .modifier(WorkspaceToolbarBackground(color: Color(reviewHex: palette.panel)))
         } detail: {
             VStack(spacing: 0) {
                 HStack(spacing: 12) {
-                    BrowseModeControl(reviews: Binding(get: { store.reviewMode }, set: { value in Task { await store.setReviewMode(value) } }),
-                                      palette: palette)
-                        .frame(width: 155)
+                    BrowseModeControl(mode: Binding(get: {
+                        store.reviewMode ? .reviews : store.browsingCommits ? .commits : .changes
+                    }, set: { mode in
+                        if mode == .commits {
+                            store.reviewMode = false
+                            store.browsingCommits = true
+                        } else {
+                            Task { await store.setReviewMode(mode == .reviews) }
+                        }
+                    }), palette: palette)
+                    .frame(width: 225)
+                    if !store.reviewMode && !store.browsingCommits {
+                        Picker("Compare", selection: Binding(get: { store.comparison }, set: { value in Task { await store.selectComparison(value) } })) {
+                            ForEach(Comparison.allCases) { comparison in
+                                Text(comparison.rawValue).tag(comparison)
+                            }
+                        }
+                        .labelsHidden().frame(width: 140)
+                        .accessibilityLabel("Compare")
+                        .disabled(store.repository == nil)
+                    }
                     Spacer(minLength: 8)
                     RepositorySyncButton(store: store)
-                    Picker("Compare", selection: Binding(get: { store.comparison }, set: { value in Task { await store.selectComparison(value) } })) {
-                        ForEach(Comparison.allCases) { comparison in
-                            Text(comparison.rawValue).tag(comparison)
-                        }
-                    }
-                    .labelsHidden().frame(width: 140)
-                    .accessibilityLabel("Compare")
-                    .disabled(store.repository == nil)
                     Button { Task { await store.refresh(discoverRepositories: true) } } label: {
                         Label("Refresh", systemImage: "arrow.clockwise").labelStyle(.iconOnly)
                     }
@@ -37,12 +48,13 @@ struct WorkspaceView: View {
                 }
                 .padding(.horizontal, 14).frame(height: 46)
                 Divider()
-                if !store.reviewMode && store.comparison.usesBase {
+                if !store.reviewMode && !store.browsingCommits && store.comparison.usesBase {
                     BaseComparisonControls(store: store)
                     Divider()
                 }
                 Group {
                     if store.reviewMode { ReviewDetail(store: store) }
+                    else if store.browsingCommits { CommitDiffPane(store: store, history: history) }
                     else { DiffPane(store: store) }
                 }
                 .disabled(store.pendingRepositoryID != nil)
@@ -106,9 +118,11 @@ private struct RepositoryTitleVisibility: ViewModifier {
     }
 }
 
+private enum BrowseMode: String, CaseIterable { case changes = "Changes", commits = "Commits", reviews = "Reviews" }
+
 // Explicit segment surfaces keep theme colors when the toolbar applies its monochrome control appearance.
 private struct BrowseModeControl: View {
-    @Binding var reviews: Bool
+    @Binding var mode: BrowseMode
     let palette: ReviewPalette
 
     var body: some View {
@@ -120,17 +134,17 @@ private struct BrowseModeControl: View {
         let luminance = linear[0] * 0.2126 + linear[1] * 0.7152 + linear[2] * 0.0722
         let selectedText: Color = luminance > 0.179 ? .black : .white
         HStack(spacing: 1) {
-            ForEach([false, true], id: \.self) { mode in
-                Button { reviews = mode } label: {
-                    Text(mode ? "Reviews" : "Changes")
+            ForEach(BrowseMode.allCases, id: \.self) { item in
+                Button { mode = item } label: {
+                    Text(item.rawValue)
                         .font(.system(size: 13, weight: .medium))
                         .frame(maxWidth: .infinity).frame(height: 26)
-                        .foregroundStyle(reviews == mode ? selectedText : Color(reviewHex: palette.foreground))
-                        .background(reviews == mode ? accent : .clear, in: RoundedRectangle(cornerRadius: 5))
+                        .foregroundStyle(mode == item ? selectedText : Color(reviewHex: palette.foreground))
+                        .background(mode == item ? accent : .clear, in: RoundedRectangle(cornerRadius: 5))
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .accessibilityAddTraits(reviews == mode ? .isSelected : [])
+                .accessibilityAddTraits(mode == item ? .isSelected : [])
             }
         }
         .padding(2)
@@ -142,6 +156,7 @@ private struct BrowseModeControl: View {
 
 private struct WorkspaceSidebar: View {
     @Bindable var store: WorkspaceStore
+    let history: CommitHistory
     @Environment(\.reviewPalette) private var palette
 
     var body: some View {
@@ -185,8 +200,21 @@ private struct WorkspaceSidebar: View {
                         ContainedRepositoryPicker(store: store)
                         Divider()
                     }
-                    ChangedFilesView(store: store)
-                        .disabled(store.pendingRepositoryID != nil || store.isLoadingRepositories)
+                    ZStack {
+                        ChangedFilesView(store: store)
+                            .opacity(store.browsingCommits ? 0 : 1)
+                            .allowsHitTesting(!store.browsingCommits)
+                            .accessibilityHidden(store.browsingCommits)
+                        if store.browsingCommits, let repository = store.repository, !store.browsingProjects {
+                            CommitHistorySidebar(repository: repository, history: history) { commit in
+                                Task {
+                                    guard store.selectedRepositoryID == repository.id, store.pendingRepositoryID == nil else { return }
+                                    await store.selectComparison(.baseline, baseline: commit.id, includeUncommitted: false)
+                                }
+                            }
+                        }
+                    }
+                    .disabled(store.pendingRepositoryID != nil || store.isLoadingRepositories)
                 }
                 .opacity(store.browsingProjects ? 0 : 1)
                 .disabled(store.browsingProjects)
