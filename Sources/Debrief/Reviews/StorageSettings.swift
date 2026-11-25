@@ -3,6 +3,7 @@ import DebriefControl
 
 struct DebriefSettings: View {
     @Bindable var store: WorkspaceStore
+    @Bindable var updates: AppUpdates
     var body: some View {
         TabView(selection: $store.settingsTab) {
             Form {
@@ -18,6 +19,15 @@ struct DebriefSettings: View {
             ReviewLibrarySettings(store: store).tabItem { Label("Reviews", systemImage: "text.bubble") }.tag("reviews")
             ReviewStorageSettings(store: store).tabItem { Label("Storage", systemImage: "externaldrive") }.tag("storage")
             CommandLineSettings().tabItem { Label("Agent control", systemImage: "terminal") }.tag("agent")
+            Form {
+                Toggle("Automatically check for updates", isOn: $updates.checksAutomatically)
+                    .disabled(!updates.isAvailable)
+                Button("Check for Updates…") { updates.check() }
+                    .disabled(!updates.canCheck)
+                if !updates.isAvailable {
+                    Text("Update checking is unavailable.").foregroundStyle(.secondary)
+                }
+            }.formStyle(.grouped).tabItem { Label("Updates", systemImage: "arrow.clockwise") }.tag("updates")
         }.frame(width: 590, height: 570)
     }
 }

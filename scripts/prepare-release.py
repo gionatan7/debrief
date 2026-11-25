@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import argparse
+from datetime import datetime, timezone
+from email.utils import format_datetime
 import gzip
 import hashlib
 import json
@@ -16,6 +18,7 @@ import tarfile
 import tempfile
 import unicodedata
 import urllib.request
+import xml.etree.ElementTree as ET
 import zipfile
 from pathlib import Path, PurePosixPath
 
@@ -24,6 +27,19 @@ ZIP_DATE = (2000, 1, 1, 0, 0, 0)
 RENDERERS = ("diff", "markdown", "build-counts")
 VERSION = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+")
 PRIVATE_NAME = re.compile(r"(?:\.git|\.DS_Store|__MACOSX|LocalData|node_modules|\.env(?:\..*)?|\._.*)", re.I)
+REPOSITORY = "https://github.com/gionatan7/debrief"
+SPARKLE_NS = "http://www.andymatuschak.org/xml-namespaces/sparkle"
+FRAMEWORK = "Debrief.app/Contents/Frameworks/Sparkle.framework"
+UPDATE_SETTINGS = {
+    "SUFeedURL": REPOSITORY + "/releases/latest/download/appcast.xml",
+    "SURequireSignedFeed": True,
+    "SUVerifyUpdateBeforeExtraction": True,
+    "SUSignedFeedFailureExpirationInterval": 0,
+    "SUEnableAutomaticChecks": False,
+    "SUAutomaticallyUpdate": False,
+    "SUAllowsAutomaticUpdates": False,
+    "SUEnableSystemProfiling": False,
+}
 
 
 def run(*args, **kwargs):
@@ -137,17 +153,26 @@ def check_renderer_sources(project: Path, pins: dict, bundle: Path) -> None:
 def make_app_zip(bundle: Path, target: Path) -> None:
     with zipfile.ZipFile(target, "x", compression=zipfile.ZIP_DEFLATED) as archive:
         for file in sorted(bundle.rglob("*")):
-            if file.is_dir():
+            mode = file.lstat().st_mode
+            if stat.S_ISDIR(mode):
                 continue
             name = file.relative_to(bundle.parent).as_posix()
             info = zipfile.ZipInfo(name, ZIP_DATE)
             info.compress_type = zipfile.ZIP_DEFLATED
+            if stat.S_ISLNK(mode):
+                info.external_attr = (stat.S_IFLNK | 0o777) << 16
+                archive.writestr(info, os.readlink(file))
+                continue
+            if not stat.S_ISREG(mode):
+                raise ValueError("Unexpected filesystem entry in the app bundle.")
             info.external_attr = (stat.S_IFREG | (0o755 if os.access(file, os.X_OK) else 0o644)) << 16
             with file.open("rb") as source, archive.open(info, "w") as destination:
                 shutil.copyfileobj(source, destination)
 
 
-def inspect_app_zip(source: Path, destination: Path) -> Path:
+def inspect_app_zip(source: Path, destination: Path, sparkle_links: dict[str, str]) -> Path:
+    links = {PurePosixPath(FRAMEWORK) / name: target for name, target in sparkle_links.items()}
+    found_links = set()
     with zipfile.ZipFile(source) as archive, source.open("rb") as raw:
         entries = archive.infolist()
         seen: set[str] = set()
@@ -160,18 +185,33 @@ def inspect_app_zip(source: Path, destination: Path) -> Path:
             signature, *fields = struct.unpack("<4s5H3L2H", raw.read(30))
             _, flags, compression, time, date, crc, compressed_size, size, name_length, extra_length = fields
             local_name = raw.read(name_length)
-            if (len(path.parts) < 2 or not stat.S_ISREG(mode) or entry.extra or entry.comment
+            if (len(path.parts) < 2 or any(parent in links for parent in path.parents)
+                    or entry.extra or entry.comment
                     or signature != b"PK\x03\x04" or extra_length or (time, date) != (0, (20 << 9) | (1 << 5) | 1)
                     or (flags, compression, crc, compressed_size, size)
                     != (entry.flag_bits, entry.compress_type, entry.CRC, entry.compress_size, entry.file_size)
                     or local_name.decode("utf8" if entry.flag_bits & 0x800 else "cp437") != entry.filename
                     or entry.date_time != ZIP_DATE or entry.flag_bits & 1):
                 raise ValueError("The app ZIP contains unexpected entries or metadata.")
+            if path in links:
+                expected = links[path].encode()
+                if mode != stat.S_IFLNK | 0o777 or entry.file_size != len(expected) or archive.read(entry) != expected:
+                    raise ValueError("Invalid Sparkle framework symbolic link.")
+                found_links.add(path)
+                continue
+            if mode not in (stat.S_IFREG | 0o644, stat.S_IFREG | 0o755):
+                raise ValueError("Unexpected app ZIP entry type or permissions.")
             target = destination / path
             target.parent.mkdir(parents=True, exist_ok=True)
             with archive.open(entry) as stream, target.open("xb") as output:
                 shutil.copyfileobj(stream, output)
             target.chmod(0o755 if mode & 0o111 else 0o644)
+        if found_links != links.keys():
+            raise ValueError("The app ZIP is missing Sparkle framework symbolic links.")
+        for path, target in links.items():
+            (destination / path).symlink_to(target)
+        if any(not (destination / path).exists() for path in links):
+            raise ValueError("The app ZIP contains a broken Sparkle framework link.")
     return destination / "Debrief.app"
 
 
@@ -182,8 +222,19 @@ def check_bundle(bundle: Path, project: Path, info: dict, bun: str) -> None:
     for key in ("CFBundleShortVersionString", "CFBundleVersion", "LSMinimumSystemVersion", "CFBundleIdentifier"):
         if actual[key] != info[key]:
             raise ValueError(f"App metadata mismatch for {key}.")
+    for key, expected in UPDATE_SETTINGS.items():
+        if actual[key] != info[key] or actual[key] != expected or type(actual[key]) is not type(expected):
+            raise ValueError(f"Insecure or unexpected updater setting: {key}.")
+    if not re.fullmatch(r"[A-Za-z0-9+/]{43}=", actual["SUPublicEDKey"]) or actual["SUPublicEDKey"] != info["SUPublicEDKey"]:
+        raise ValueError("The app does not use the expected Sparkle verification key.")
     if (resources / "LICENSE").read_bytes() != (project / "LICENSE").read_bytes():
         raise ValueError("The packaged Debrief license is missing or incorrect.")
+    if (resources / "Sparkle-LICENSE.txt").read_bytes() != (project / "Resources/Sparkle-LICENSE.txt").read_bytes():
+        raise ValueError("The Sparkle license is missing or incorrect.")
+    framework = contents / "Frameworks/Sparkle.framework"
+    dependencies = run("otool", "-L", contents / "MacOS/Debrief", capture_output=True, text=True).stdout
+    if "@rpath/Sparkle.framework/Versions/B/Sparkle" not in dependencies or not (framework / "Sparkle").is_file():
+        raise ValueError("The app does not link to its embedded Sparkle framework.")
     renderers = resources / "Debrief_Debrief.bundle/Contents/Resources/Resources"
     if (renderers / "Cobalt2-LICENSE.txt").read_bytes() != (
         project / "Sources/Debrief/Resources/Cobalt2-LICENSE.txt"
@@ -205,6 +256,52 @@ def check_bundle(bundle: Path, project: Path, info: dict, bun: str) -> None:
             raise ValueError(f"Unexpected architecture or Mach-O minimum OS for {name}.")
     run("codesign", "--verify", "--strict", contents / "MacOS/debrief-cli")
     run("codesign", "--verify", "--deep", "--strict", bundle)
+
+
+def sign_appcast(project: Path, bundle: Path, archive: Path, output: Path) -> None:
+    info = plistlib.loads((bundle / "Contents/Info.plist").read_bytes())
+    version, build = info["CFBundleShortVersionString"], info["CFBundleVersion"]
+    if not re.fullmatch(r"[1-9][0-9]*", build):
+        raise ValueError("Sparkle requires a monotonically increasing app build number.")
+    tools = project / "build/swift/artifacts/sparkle/Sparkle/bin"
+    account = ("--account", info["CFBundleIdentifier"])
+    public_key = run(tools / "generate_keys", *account, "-p", capture_output=True, text=True).stdout.strip()
+    if public_key != info["SUPublicEDKey"]:
+        raise ValueError("The Debrief Keychain signing key does not match the archived app.")
+    signer = (tools / "sign_update", *account)
+    signature = run(*signer, "-p", archive, capture_output=True, text=True).stdout.strip()
+    if not re.fullmatch(r"[A-Za-z0-9+/]{86}==", signature):
+        raise ValueError("Sparkle did not produce an EdDSA archive signature.")
+    run(*signer, "--verify", archive, signature, capture_output=True)
+    ET.register_namespace("sparkle", SPARKLE_NS)
+    rss = ET.Element("rss", version="2.0")
+    channel = ET.SubElement(rss, "channel")
+    ET.SubElement(channel, "title").text = "Debrief updates"
+    ET.SubElement(channel, "link").text = REPOSITORY + "/releases"
+    item = ET.SubElement(channel, "item")
+    release_url = REPOSITORY + f"/releases/tag/v{version}"
+    for key, value in (
+        ("title", f"Debrief {version}"),
+        ("pubDate", format_datetime(datetime.now(timezone.utc), usegmt=True)),
+        ("link", release_url),
+        ("description", f'<a href="{release_url}">Read the release notes</a>.'),
+        ("{" + SPARKLE_NS + "}version", build),
+        ("{" + SPARKLE_NS + "}shortVersionString", version),
+        ("{" + SPARKLE_NS + "}minimumSystemVersion", info["LSMinimumSystemVersion"]),
+        ("{" + SPARKLE_NS + "}hardwareRequirements", "arm64"),
+    ):
+        ET.SubElement(item, key).text = value
+    ET.SubElement(item, "enclosure", {
+        "url": REPOSITORY + f"/releases/download/v{version}/{archive.name}",
+        "type": "application/octet-stream",
+        "length": str(archive.stat().st_size),
+        "{" + SPARKLE_NS + "}edSignature": signature,
+        "{" + SPARKLE_NS + "}os": "macos",
+    })
+    with output.open("xb") as file:
+        ET.ElementTree(rss).write(file, encoding="utf-8", xml_declaration=True)
+    run(*signer, output, capture_output=True)
+    run(*signer, "--verify", output, capture_output=True)
 
 
 def prepare(ref: str) -> None:
@@ -235,8 +332,15 @@ def prepare(ref: str) -> None:
                 raise ValueError("Bun was not found.")
             run(bun, "scripts/check-public.ts", "--source", snapshot, "--local-identities", cwd=snapshot)
             pins = json.loads((snapshot / "scripts/release-sources.json").read_text())
+            sparkle = json.loads((snapshot / "scripts/sparkle.json").read_text())
+            resolved = json.loads((snapshot / "Package.resolved").read_text())["pins"]
+            source_pin = sparkle["source"]
+            if len(resolved) != 1 or resolved[0]["identity"] != "sparkle" or (
+                resolved[0]["state"] != {"version": sparkle["version"], "revision": source_pin["url"].rsplit("/", 1)[1]}
+            ):
+                raise ValueError("Sparkle's SwiftPM pin and corresponding source differ.")
             cache = Path(os.environ.get("DEBRIEF_SOURCE_CACHE_DIR", output / "source-cache")).resolve()
-            sources = get_sources(pins, cache)
+            sources = get_sources({**pins, f'Sparkle-{sparkle["version"]}': source_pin}, cache)
             files = stage / "assets"
             files.mkdir()
             prefix = f"Debrief-{version}-source"
@@ -254,7 +358,9 @@ def prepare(ref: str) -> None:
             run(bun, "scripts/check-public.ts", "--bundle", bundle, "--local-identities", cwd=project)
             app_archive = files / f"Debrief-{version}-macos-arm64.zip"
             make_app_zip(bundle, app_archive)
-            check_bundle(inspect_app_zip(app_archive, stage / "extracted"), project, info, bun)
+            extracted = inspect_app_zip(app_archive, stage / "extracted", sparkle["links"])
+            check_bundle(extracted, project, info, bun)
+            sign_appcast(project, extracted, app_archive, files / "appcast.xml")
 
             for archive in (app_archive, source_archive):
                 checksum = archive.with_name(archive.name + ".sha256")

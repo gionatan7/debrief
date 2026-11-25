@@ -1,0 +1,18 @@
+{
+  "version": "2.10.1",
+  "source": {
+    "url": "https://codeload.github.com/sparkle-project/Sparkle/tar.gz/ab7d71291238df6e0492143b120c9b696a35f603",
+    "sha256": "d7e5599d56ddb917cddbb4a719fb534ad5d2d7e80a653446d0eea6a38920b302"
+  },
+  "links": {
+    "Autoupdate": "Versions/Current/Autoupdate",
+    "Headers": "Versions/Current/Headers",
+    "Modules": "Versions/Current/Modules",
+    "PrivateHeaders": "Versions/Current/PrivateHeaders",
+    "Resources": "Versions/Current/Resources",
+    "Sparkle": "Versions/Current/Sparkle",
+    "Updater.app": "Versions/Current/Updater.app",
+    "Versions/Current": "B",
+    "XPCServices": "Versions/Current/XPCServices"
+  }
+}

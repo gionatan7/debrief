@@ -7,10 +7,17 @@ let package = Package(
     platforms: [.macOS(.v14)],
     products: [.executable(name: "Debrief", targets: ["Debrief"]),
                .executable(name: "debrief-cli", targets: ["DebriefCLI"])],
+    dependencies: [
+        .package(url: "https://github.com/sparkle-project/Sparkle.git", exact: "2.10.1")
+    ],
     targets: [
         .target(name: "DebriefControl"),
         .executableTarget(name: "DebriefCLI", dependencies: ["DebriefControl"]),
-        .executableTarget(name: "Debrief", dependencies: ["DebriefControl"], resources: [.copy("Resources")]),
+        .executableTarget(
+            name: "Debrief",
+            dependencies: ["DebriefControl", .product(name: "Sparkle", package: "Sparkle")],
+            resources: [.copy("Resources")]
+        ),
         .testTarget(name: "DebriefTests", dependencies: ["Debrief", "DebriefControl"])
     ]
 )

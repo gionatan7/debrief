@@ -1,7 +1,8 @@
 import { execFileSync } from 'node:child_process';
-import { lstat, readdir, readFile } from 'node:fs/promises';
+import { lstat, readdir, readFile, readlink } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { resolve, relative, join } from 'node:path';
+import sparkle from './sparkle.json';
 
 const root = resolve(import.meta.dir, '..');
 const [mode, directory, localFlag, ...extra] = process.argv.slice(2);
@@ -14,8 +15,10 @@ if (extra.length || (mode !== undefined && (!directory || !['--bundle', '--sourc
 const target = directory ? resolve(directory) : root;
 const paths = directory ? [target] : [
     'Sources', 'Tests', 'Web', 'Resources', 'scripts', 'skills',
-    'Package.swift', 'package.json', 'bun.lock', 'tsconfig.json',
+    'Package.swift', 'Package.resolved', 'package.json', 'bun.lock', 'tsconfig.json',
 ].map(path => join(root, path));
+const sparkleLinks = new Map(Object.entries(sparkle.links)
+    .map(([name, destination]) => ['Contents/Frameworks/Sparkle.framework/' + name, destination]));
 
 const rules = [
     ['personal home path', /\/(?:Users|home)\/(?!Shared(?:\/|\b))[^/\s"'<>\\\x00]+(?:\/|(?=$|[\s"'<>\x00]))/],
@@ -93,7 +96,7 @@ const walk = async (path: string): Promise<void> => {
         const even = bytes.subarray(0, bytes.length - bytes.length % 2);
         const inputs = [utf8, utf8.replaceAll('\0', ''), even.toString('utf16le'), Buffer.from(even).swap16().toString('utf16le')];
         for (const hit of new Set(inputs.flatMap(input => reasons(input, true)))) report(hit);
-    } else {
+    } else if (mode !== '--bundle' || !entry.isSymbolicLink() || await readlink(path) !== sparkleLinks.get(name)) {
         report('unexpected symlink or special file');
     }
 };

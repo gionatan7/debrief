@@ -5,6 +5,7 @@ import DebriefControl
 
 @MainActor final class DebriefAppDelegate: NSObject, NSApplicationDelegate {
     let store: WorkspaceStore
+    let updates = AppUpdates()
     private let control: AppControl
 
     override init() {
@@ -18,6 +19,7 @@ import DebriefControl
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        updates.start()
         DiagnosticLog.shared.event("app.ready")
     }
 
@@ -58,6 +60,10 @@ struct DebriefApp: App {
         .defaultSize(width: 1450, height: 880)
         .windowToolbarStyle(.unified)
         .commands {
+            CommandGroup(after: .appInfo) {
+                Button("Check for Updates…") { delegate.updates.check() }
+                    .disabled(!delegate.updates.canCheck)
+            }
             CommandGroup(replacing: .newItem) {
                 Button("Browse Repositories") { store.showProjects() }
                     .keyboardShortcut("p", modifiers: [.command, .shift])
@@ -85,7 +91,7 @@ struct DebriefApp: App {
                     .disabled(store.selectedFile == nil)
             }
         }
-        Settings { DebriefSettings(store: store) }
+        Settings { DebriefSettings(store: store, updates: delegate.updates) }
     }
 }
 

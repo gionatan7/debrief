@@ -16,6 +16,15 @@
     <key>CFBundleIconFile</key><string>Debrief</string>
     <key>CFBundleIconName</key><string>Debrief</string>
     <key>LSMinimumSystemVersion</key><string>14.0</string>
+    <key>SUFeedURL</key><string>https://github.com/gionatan7/debrief/releases/latest/download/appcast.xml</string>
+    <key>SUPublicEDKey</key><string>xFe8mNP4ZCMoXbZQVhxBTP/IKYcd1ccmtkYOAuXCPU8=</string>
+    <key>SURequireSignedFeed</key><true/>
+    <key>SUVerifyUpdateBeforeExtraction</key><true/>
+    <key>SUSignedFeedFailureExpirationInterval</key><integer>0</integer>
+    <key>SUEnableAutomaticChecks</key><false/>
+    <key>SUAutomaticallyUpdate</key><false/>
+    <key>SUAllowsAutomaticUpdates</key><false/>
+    <key>SUEnableSystemProfiling</key><false/>
     <key>NSHighResolutionCapable</key><true/>
     <key>NSPrincipalClass</key><string>NSApplication</string>
     <key>NSHumanReadableCopyright</key><string>Copyright © 2026 Gionatan</string>

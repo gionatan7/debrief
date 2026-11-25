@@ -19,7 +19,7 @@ fi
 mkdir -p "$ROOT/build"
 export CLANG_MODULE_CACHE_PATH="$ROOT/build/module-cache"
 export SWIFTPM_MODULECACHE_OVERRIDE="$ROOT/build/module-cache"
-SWIFT_OPTIONS=(--scratch-path "$ROOT/build/swift" --cache-path "$ROOT/build/cache" --config-path "$ROOT/build/config" --security-path "$ROOT/build/security" --disable-sandbox --manifest-cache local -Xswiftc -debug-prefix-map -Xswiftc "$ROOT=/Debrief/app" -Xswiftc -file-prefix-map -Xswiftc "$ROOT=/Debrief/app")
+SWIFT_OPTIONS=(--scratch-path "$ROOT/build/swift" --cache-path "$ROOT/build/cache" --config-path "$ROOT/build/config" --security-path "$ROOT/build/security" --disable-sandbox --manifest-cache local --force-resolved-versions -Xswiftc -debug-prefix-map -Xswiftc "$ROOT=/Debrief/app" -Xswiftc -file-prefix-map -Xswiftc "$ROOT=/Debrief/app")
 
 "$BUN" install --frozen-lockfile --cache-dir "${DEBRIEF_BUN_CACHE_DIR:-$ROOT/build/bun-cache}"
 "$BUN" scripts/check-public.ts
@@ -44,15 +44,26 @@ if [[ "$MODE" == "package" ]]; then
 fi
 swift build "${SWIFT_OPTIONS[@]}" -c release
 BIN_DIR="$(swift build "${SWIFT_OPTIONS[@]}" -c release --show-bin-path)"
-mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" "$APP/Contents/Frameworks"
 cp "$BIN_DIR/Debrief" "$APP/Contents/MacOS/Debrief"
 cp "$BIN_DIR/debrief-cli" "$APP/Contents/MacOS/debrief-cli"
+install_name_tool -add_rpath @executable_path/../Frameworks "$APP/Contents/MacOS/Debrief"
 /usr/bin/strip -S -x "$APP/Contents/MacOS/Debrief" "$APP/Contents/MacOS/debrief-cli"
+FRAMEWORK="$APP/Contents/Frameworks/Sparkle.framework"
+test -d "$BIN_DIR/Sparkle.framework"
+rm -rf "$FRAMEWORK"
+ditto --norsrc --noextattr --noqtn "$BIN_DIR/Sparkle.framework" "$FRAMEWORK"
+for helper in Versions/B/XPCServices/Downloader.xpc Versions/B/XPCServices/Installer.xpc \
+              Versions/B/Updater.app Versions/B/Autoupdate; do
+    codesign --force --sign - "$FRAMEWORK/$helper"
+done
+codesign --force --sign - "$FRAMEWORK"
 mkdir -p "$APP/Contents/Resources/Skills"
 rm -rf "$APP/Contents/Resources/Skills/debrief"
 cp -R "$ROOT/skills/debrief" "$APP/Contents/Resources/Skills/debrief"
 cp -R "$BIN_DIR/Debrief_Debrief.bundle" "$APP/Contents/Resources/"
 cp "$ROOT/LICENSE" "$APP/Contents/Resources/LICENSE"
+cp "$ROOT/Resources/Sparkle-LICENSE.txt" "$APP/Contents/Resources/Sparkle-LICENSE.txt"
 cp "$ROOT/Resources/Info.plist" "$APP/Contents/Info.plist"
 rm -f "$APP/Contents/Resources/Assets.car" "$APP/Contents/Resources/Debrief.icns"
 xcrun actool "$ROOT/Resources/Debrief.icon" --compile "$APP/Contents/Resources" --platform macosx --minimum-deployment-target 14.0 --app-icon Debrief --output-partial-info-plist "$ROOT/build/Debrief-icon.plist" --errors --warnings --output-format human-readable-text
@@ -81,4 +92,5 @@ pathlib.Path(sys.argv[2]).write_text("\n\n".join(notices))
 PY
 "$BUN" scripts/check-public.ts --bundle "$APP"
 codesign --force --sign - "$APP"
+codesign --verify --deep --strict "$APP"
 printf 'Built %s\n' "$APP"
