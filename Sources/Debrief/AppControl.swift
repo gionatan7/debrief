@@ -45,7 +45,7 @@ import DebriefControl
                 let value = error as NSError
                 DiagnosticLog.shared.error("control.failed", fields: ["operation": String(request.operation.prefix(64)), "domain": value.domain, "code": String(value.code)])
             }
-            return .failure(error.localizedDescription)
+            return .failure(error.localizedDescription, code: error is GitUnavailableError ? "git_unavailable" : "operation_failed")
         }
     }
 
@@ -124,6 +124,7 @@ import DebriefControl
             return try .encode(store.projectOrganization.groups)
         case "repositories.reload":
             await store.loadProjects()
+            if let error = store.gitUnavailable { throw error }
             return try page(store.organizedRepositoryCatalog(all: true), args: args)
         case "repositories.open":
             try await store.openPath(required("directory"))

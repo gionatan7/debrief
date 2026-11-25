@@ -2,8 +2,31 @@
 import Foundation
 import DebriefControl
 
+struct GitUnavailableError: LocalizedError, Sendable {
+    static let instructions = "Run xcode-select --install in Terminal to install Apple’s Command Line Tools, then try again. If they’re already installed, check that macOS has selected them."
+    var errorDescription: String? { "Git is unavailable. " + Self.instructions }
+}
+
 enum GitService {
+    private static let executable = "/usr/bin/git"
     static let maximumFileSize = 2 * 1024 * 1024
+
+    /// Check developer tool selection before launching Apple's Git shim, which can show an installer.
+    static func requireAvailable(git: String = executable, developerSelector: String = "/usr/bin/xcode-select") async throws {
+        do {
+            guard FileManager.default.isExecutableFile(atPath: git) else { throw GitUnavailableError() }
+            let selection = try await CommandRunner.run(developerSelector, ["--print-path"])
+            let directory = selection.text.trimmingCharacters(in: .newlines)
+            var isDirectory: ObjCBool = false
+            guard selection.status == 0, directory.hasPrefix("/"),
+                  FileManager.default.fileExists(atPath: directory, isDirectory: &isDirectory), isDirectory.boolValue,
+                  try await CommandRunner.run(git, ["--version"]).status == 0 else { throw GitUnavailableError() }
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            throw GitUnavailableError()
+        }
+    }
 
     static func lastCommitDate(in repository: Repository) async throws -> Date? {
         let output = try await command(repository.directory, ["log", "-1", "--format=%ct", "--"])
@@ -38,7 +61,7 @@ enum GitService {
 
     /// Runs Git with literal paths and optional index writes disabled.
     static func command(_ directory: String, _ arguments: [String]) async throws -> CommandOutput {
-        try await CommandRunner.run("/usr/bin/git", ["--no-optional-locks", "--literal-pathspecs", "-C", directory] + arguments)
+        try await CommandRunner.run(executable, ["--no-optional-locks", "--literal-pathspecs", "-C", directory] + arguments)
     }
 
     static func checked(_ directory: String, _ arguments: [String]) async throws -> Data {
@@ -179,7 +202,7 @@ enum GitService {
     static func blob(_ path: String, revision: String?, repository: Repository, conflicted: Bool, maximumSize: Int) async throws -> Data? {
         let object = revision.map { $0 + ":" + path } ?? ((conflicted ? ":2:" : ":") + path)
         // NUL framing preserves newline-containing paths; one process returns metadata and bytes.
-        let output = try await CommandRunner.run("/usr/bin/git", ["--no-optional-locks", "--literal-pathspecs", "-C", repository.directory,
+        let output = try await CommandRunner.run(executable, ["--no-optional-locks", "--literal-pathspecs", "-C", repository.directory,
                                                                  "cat-file", "--batch", "-Z"],
                                                  input: Data((object + "\0").utf8), maximumOutputSize: maximumSize + 256)
         if output.truncated {

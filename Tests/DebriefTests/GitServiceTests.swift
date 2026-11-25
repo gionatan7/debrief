@@ -44,6 +44,19 @@ final class Fixture: @unchecked Sendable {
 }
 
 struct GitServiceTests {
+    @Test func availabilityRequiresWorkingAppleGit() async throws {
+        await #expect(throws: GitUnavailableError.self) {
+            try await GitService.requireAvailable(git: "/Debrief-fixture/missing-git")
+        }
+        await #expect(throws: GitUnavailableError.self) {
+            try await GitService.requireAvailable(developerSelector: "/usr/bin/false")
+        }
+        await #expect(throws: GitUnavailableError.self) {
+            try await GitService.requireAvailable(git: "/usr/bin/false")
+        }
+        try await GitService.requireAvailable()
+    }
+
     @Test func stagedAndUnstagedUseTheirOwnBaselines() async throws {
         let fixture = try await Fixture()
         try fixture.write("file.ts", "const value = 1;\n")

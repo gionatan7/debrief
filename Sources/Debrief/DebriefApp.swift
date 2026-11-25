@@ -63,7 +63,7 @@ struct DebriefApp: App {
                     .keyboardShortcut("p", modifiers: [.command, .shift])
                 Button("Add Repository…") { store.addRepository() }
                     .keyboardShortcut("o")
-                Button("Reload Repositories") { Task { await store.loadProjects(); await store.selectProject(store.selectedProjectID) } }
+                Button("Reload Repositories") { Task { await store.reloadRepositories() } }
                     .keyboardShortcut("r", modifiers: [.command, .shift])
             }
             CommandGroup(after: .newItem) {

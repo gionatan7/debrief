@@ -106,6 +106,7 @@ final class WorkspaceStore {
     var isLoadingFiles = false
     var isLoadingDiff = false
     var projectError: String? { didSet { recordDiagnosticError("repositories.failed", previous: oldValue, current: projectError) } }
+    private(set) var gitUnavailable: GitUnavailableError?
     var fileError: String? { didSet { recordDiagnosticError("files.failed", previous: oldValue, current: fileError) } }
     var diffError: String? { didSet { recordDiagnosticError("diff.failed", previous: oldValue, current: diffError) } }
     var refreshVersion = 0
@@ -151,6 +152,7 @@ final class WorkspaceStore {
     @ObservationIgnored var maintenanceTask: Task<Void, Never>?
     @ObservationIgnored let reviewLibrary: ReviewLibrary
     @ObservationIgnored private let dataDirectory: URL
+    @ObservationIgnored private let gitAvailabilityCheck: @Sendable () async throws -> Void
     @ObservationIgnored var preferredProjectDirectory: String?
     @ObservationIgnored private var booting = false
 
@@ -189,9 +191,11 @@ final class WorkspaceStore {
         let working: SourceStamp?
     }
 
-    init(dataDirectory: URL = ControlPaths.directory, fileDiscardService: FileDiscardService = FileDiscardService()) {
+    init(dataDirectory: URL = ControlPaths.directory, fileDiscardService: FileDiscardService = FileDiscardService(),
+         gitAvailabilityCheck: @escaping @Sendable () async throws -> Void = { try await GitService.requireAvailable() }) {
         self.dataDirectory = dataDirectory
         self.fileDiscardService = fileDiscardService
+        self.gitAvailabilityCheck = gitAvailabilityCheck
         reviewLibrary = ReviewLibrary(directory: dataDirectory)
         if let data = try? Data(contentsOf: dataDirectory.appendingPathComponent("preferences.json")),
            let preferences = try? JSONDecoder().decode(Preferences.self, from: data) {
@@ -330,10 +334,27 @@ final class WorkspaceStore {
     /// Reloads Debrief's own project catalog; no external app is consulted.
     func loadProjects() async {
         guard !Task.isCancelled else { return }
+        do { try await requireGit() } catch { return }
         if let initialDirectory, !projects.contains(where: { $0.directory == initialDirectory }) {
             appendFolder(URL(fileURLWithPath: initialDirectory))
         }
         await refreshRepositoryCatalog(force: true)
+    }
+
+    func reloadRepositories() async {
+        await loadProjects()
+        guard !Task.isCancelled, gitUnavailable == nil, let selectedProjectID else { return }
+        await selectProject(selectedProjectID)
+    }
+
+    private func requireGit() async throws {
+        do {
+            try await gitAvailabilityCheck()
+            gitUnavailable = nil
+        } catch let error as GitUnavailableError {
+            gitUnavailable = error
+            throw error
+        }
     }
 
     func addRepository() {
@@ -444,8 +465,10 @@ final class WorkspaceStore {
         booting = true
         defer { booting = false; ready = true; processPendingDeepLinks() }
         await loadProjects()
-        await openProject(); await loadFiles(); await loadDiff(); await reloadReviews()
-        browsingProjects = selectedProjectID == nil
+        if gitUnavailable == nil {
+            await openProject(); await loadFiles(); await loadDiff(); await reloadReviews()
+        }
+        browsingProjects = gitUnavailable != nil || selectedProjectID == nil
         startRetentionCleanup()
     }
 
@@ -465,6 +488,7 @@ final class WorkspaceStore {
         guard path.hasPrefix("/"), (try? URL(fileURLWithPath: path).resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true else {
             throw ControlError("Choose an existing absolute directory.")
         }
+        try await requireGit()
         let resolved = URL(fileURLWithPath: path).resolvingSymlinksInPath().path
         if let entry = repositoryCatalog.first(where: { $0.worktrees.contains { $0.directory == resolved } }) {
             selectedWorktrees[entry.id] = resolved

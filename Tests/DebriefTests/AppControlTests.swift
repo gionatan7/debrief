@@ -4,6 +4,30 @@ import DebriefControl
 @testable import Debrief
 
 @MainActor struct AppControlTests {
+    @Test func missingGitIsReportedAndRepositoryOpeningRecovers() async throws {
+        let fixture = try await Fixture()
+        let installed = fixture.root.appendingPathComponent("git-installed")
+        let store = WorkspaceStore(dataDirectory: fixture.root.appendingPathComponent("Data"), gitAvailabilityCheck: {
+            guard FileManager.default.fileExists(atPath: installed.path) else { throw GitUnavailableError() }
+        })
+        let control = AppControl(store: store, startServer: false)
+        await store.startup()
+        #expect(store.ready && store.gitUnavailable != nil)
+
+        let request = ControlRequest("repositories.open", ["directory": fixture.workspace.path])
+        let unavailable = await control.respond(request)
+        #expect(!unavailable.ok && unavailable.code == "git_unavailable")
+        #expect(unavailable.error?.contains("xcode-select --install") == true)
+        let reload = await control.respond(ControlRequest("repositories.reload"))
+        #expect(!reload.ok && reload.code == "git_unavailable")
+
+        try Data().write(to: installed)
+        await store.reloadRepositories()
+        #expect(store.gitUnavailable == nil)
+        let opened = await control.respond(request)
+        #expect(opened.ok && store.selectedRepositoryID == fixture.workspace.path)
+    }
+
     @Test func plainDiffsRemainIndependentOfReviewMetadata() async throws {
         let fixture = try await Fixture()
         try fixture.write("file.ts", "const value = 1;\n")

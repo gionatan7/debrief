@@ -53,7 +53,15 @@ struct WorkspaceView: View {
                     Divider()
                 }
                 Group {
-                    if store.reviewMode { ReviewDetail(store: store) }
+                    if store.gitUnavailable != nil {
+                        ContentUnavailableView {
+                            Label("Git is unavailable", systemImage: "exclamationmark.triangle")
+                        } description: {
+                            Text(GitUnavailableError.instructions)
+                        } actions: {
+                            Button("Try Again") { Task { await store.reloadRepositories() } }
+                        }
+                    } else if store.reviewMode { ReviewDetail(store: store) }
                     else if store.browsingCommits { CommitDiffPane(store: store, history: history) }
                     else { DiffPane(store: store) }
                 }
