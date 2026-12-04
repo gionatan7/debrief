@@ -87,15 +87,13 @@ struct ReviewDetail: View {
                 Spacer()
                 Button { store.reviewTab = "screenshots" } label: {
                     Label("Screenshots (\(store.visibleReviewEvidence.count))", systemImage: "photo.on.rectangle")
-                }.buttonStyle(.borderless).help("Open screenshot gallery").accessibilityLabel("Open screenshot gallery")
+                }.buttonStyle(ToolbarCommandStyle()).help("Open screenshot gallery").accessibilityLabel("Open screenshot gallery")
                 CopyPromptMenu(store: store)
                 if supportsMarkdown {
                     MarkdownPreviewToggle(isOn: $store.markdownPreview)
                         .disabled(store.reviewDocument == nil || store.reviewDocument?.notice != nil)
                 }
-                Picker("Diff layout", selection: $store.unified) {
-                    Text("Split").tag(false); Text("Unified").tag(true)
-                }.labelsHidden().pickerStyle(.segmented).frame(width: 132)
+                DiffLayoutPicker(unified: $store.unified)
                     .disabled(showingMarkdown || store.reviewDocument.map { $0.changeKind != .modified } == true)
                 Toggle(isOn: $store.collapseUnchanged) { Image(systemName: "arrow.down.right.and.arrow.up.left") }
                     .toggleStyle(IconToggleStyle()).help("Collapse Unchanged Regions").accessibilityLabel("Collapse Unchanged Regions")
@@ -223,8 +221,10 @@ private struct ReviewCommentPanel: View {
                 Spacer()
                 if let index { Text("\(index + 1) / \(comments.count)").monospacedDigit().foregroundStyle(.secondary) }
                 Button { navigate(-1) } label: { Image(systemName: "chevron.left") }
+                    .buttonStyle(ToolbarCommandStyle())
                     .disabled(index == nil || index == 0).help("Previous comment").accessibilityLabel("Previous comment")
                 Button { navigate(1) } label: { Image(systemName: "chevron.right") }
+                    .buttonStyle(ToolbarCommandStyle())
                     .disabled(index == nil || index == comments.count - 1).help("Next comment").accessibilityLabel("Next comment")
                 if let block { CopyBlockPromptButton(store: store, blockID: block.id) }
             }.font(.system(size: 12)).padding(.horizontal, 12).frame(height: 36)

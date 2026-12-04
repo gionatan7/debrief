@@ -169,12 +169,8 @@ struct CommitDiffPane: View {
                 HStack(spacing: 10) {
                     DiffFileTitle(path: file.path, changeKind: document?.changeKind ?? .modified)
                     Spacer(minLength: 8)
-                    Picker("Diff layout", selection: $store.unified) {
-                        Text("Split").tag(false)
-                        Text("Unified").tag(true)
-                    }
-                    .labelsHidden().pickerStyle(.segmented).frame(width: 132)
-                    .disabled(document?.changeKind != .modified || document?.images != nil)
+                    DiffLayoutPicker(unified: $store.unified)
+                        .disabled(document?.changeKind != .modified || document?.images != nil)
                     Toggle(isOn: $store.wrap) { Image(systemName: "arrow.turn.down.left") }
                         .toggleStyle(IconToggleStyle()).help("Wrap long lines").accessibilityLabel("Wrap lines")
                 }

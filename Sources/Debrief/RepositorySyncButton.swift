@@ -11,7 +11,7 @@ struct RepositorySyncButton: View {
 
     var body: some View {
         let border = Color(reviewHex: palette.border)
-        let outline = RoundedRectangle(cornerRadius: 7)
+        let height = ToolbarControlSize.regular.height
         HStack(spacing: 0) {
             Button {
                 if state?.hasConflicts == true {
@@ -21,20 +21,25 @@ struct RepositorySyncButton: View {
                 }
             } label: {
                 HStack(spacing: 6) {
-                    if store.syncingRepositoryID != nil { ProgressView().controlSize(.small) }
-                    else { Image(systemName: state?.hasConflicts == true ? "exclamationmark.triangle" : (state?.primaryAction ?? .fetch).symbol) }
+                    Group {
+                        if store.syncingRepositoryID != nil { ProgressView().controlSize(.small) }
+                        else { Image(systemName: state?.hasConflicts == true ? "exclamationmark.triangle" : (state?.primaryAction ?? .fetch).symbol) }
+                    }
+                    .frame(width: 16)
+                    .accessibilityHidden(true)
                     Text(primaryTitle)
                         .lineLimit(1)
+                        .truncationMode(.middle)
                         .monospacedDigit()
                 }
-                .font(.system(size: 13, weight: .semibold))
-                .padding(.horizontal, 10).frame(height: 30)
-                .contentShape(Rectangle())
+                .padding(.horizontal, 10)
+                .frame(width: 162, alignment: .leading)
             }
+            .buttonStyle(ToolbarCommandStyle(size: .regular))
             .disabled(state == nil)
-            .help(state.flatMap { $0.unavailableReason(for: $0.primaryAction) } ?? store.repositorySyncStatusError ?? "Sync the selected repository")
+            .help(state.flatMap { $0.unavailableReason(for: $0.primaryAction) } ?? store.repositorySyncStatusError ?? primaryTitle)
             .accessibilityIdentifier("repository-sync")
-            Rectangle().fill(border).frame(width: 1, height: 30)
+            Rectangle().fill(border).frame(width: 1, height: height)
                 .accessibilityHidden(true)
             Menu {
                 ForEach(RepositorySyncAction.allCases, id: \.self) { action in
@@ -42,10 +47,9 @@ struct RepositorySyncButton: View {
                         .disabled(state == nil)
                 }
             } label: {
-                Image(systemName: "chevron.down")
-                    .font(.system(size: 10, weight: .semibold))
+                ToolbarChevron()
                     .foregroundStyle(Color(reviewHex: palette.foreground))
-                    .frame(width: 28, height: 30)
+                    .frame(width: 28, height: height)
                     .contentShape(Rectangle())
             }
             .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
@@ -53,9 +57,10 @@ struct RepositorySyncButton: View {
             .help("Fetch, pull, or push")
             .accessibilityLabel("Fetch, pull, or push")
         }
-        .buttonStyle(.borderless).controlSize(.regular)
-        .background(Color(reviewHex: palette.panel), in: outline)
-        .overlay { outline.strokeBorder(border, lineWidth: 1).allowsHitTesting(false) }
+        .fixedSize(horizontal: true, vertical: false)
+        .modifier(ToolbarControlSurface())
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Repository sync")
         .disabled(store.repository == nil || store.pendingRepositoryID != nil || store.isLoadingRepositories || store.syncingRepositoryID != nil || store.fileActionInProgress)
         .task(id: store.repository) { await store.loadRepositorySyncState() }
         .alert(blockedReason == nil ? "Git operation failed" : "Cannot sync this branch", isPresented: Binding(

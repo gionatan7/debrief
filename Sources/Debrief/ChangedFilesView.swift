@@ -67,7 +67,7 @@ struct ChangedFilesView: View {
                 TextField("Filter files", text: $store.filter).textFieldStyle(.plain)
                 if !store.filter.isEmpty {
                     Button { store.filter = "" } label: { Image(systemName: "xmark.circle.fill") }
-                        .buttonStyle(.plain).foregroundStyle(.secondary)
+                        .buttonStyle(ToolbarCommandStyle())
                         .accessibilityLabel("Clear file filter")
                 }
                 Toggle(isOn: $store.fileTree) { Image(systemName: "list.bullet.indent") }
@@ -394,8 +394,7 @@ struct ChangedFileRow: View {
                 StageFilesButton(paths: [change.file.path], staged: change.comparison == .unstaged,
                                  directory: directory, label: "File")
                     .labelStyle(.iconOnly)
-                    .buttonStyle(.borderless)
-                    .font(.system(size: 11, weight: .medium))
+                    .buttonStyle(ToolbarCommandStyle())
             }
         }
         .frame(height: 24)

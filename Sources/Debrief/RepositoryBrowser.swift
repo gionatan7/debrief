@@ -36,7 +36,7 @@ struct RepositoryBrowser: View {
                 TextField("Filter repositories", text: $filter).textFieldStyle(.plain)
                 if !filter.isEmpty {
                     Button { filter = "" } label: { Image(systemName: "xmark.circle.fill") }
-                        .buttonStyle(.plain).foregroundStyle(.secondary)
+                        .buttonStyle(ToolbarCommandStyle())
                         .accessibilityLabel("Clear repository filter")
                 }
                 Menu {
@@ -51,12 +51,17 @@ struct RepositoryBrowser: View {
                     Divider()
                     Button("New group…") { editingGroupID = nil; groupName = ""; editingGroup = true }
                 } label: {
-                    ZStack {
-                        Image(systemName: "line.3.horizontal.decrease").opacity(store.isLoadingProjectActivity ? 0 : 1)
-                        if store.isLoadingProjectActivity { ProgressView().controlSize(.mini) }
+                    HStack(spacing: 4) {
+                        ZStack {
+                            Image(systemName: "line.3.horizontal.decrease").opacity(store.isLoadingProjectActivity ? 0 : 1)
+                            if store.isLoadingProjectActivity { ProgressView().controlSize(.mini) }
+                        }
+                        ToolbarChevron()
                     }
+                    .font(.system(size: ToolbarControlSize.compact.fontSize, weight: .medium))
+                    .frame(width: 30, height: ToolbarControlSize.compact.height).contentShape(Rectangle())
                 }
-                .menuStyle(.borderlessButton).frame(width: 26, height: 22).accessibilityLabel("Repository sorting and groups")
+                .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).accessibilityLabel("Repository sorting and groups")
                 BrowserDisclosureButton(isCollapsed: allCollapsed,
                     isEnabled: !collapsibleRepositoryIDs.isEmpty || !collapsibleGroupIDs.isEmpty,
                     identifier: "toggle-all-repositories") {
@@ -149,7 +154,7 @@ struct RepositoryBrowser: View {
                     }
                     .listRowBackground(selectedParent ? Color(reviewHex: palette.selection) : .clear)
                 } else if let tree = entry.worktrees.first {
-                    worktreeRow(tree, title: entry.displayName, selected: selectedWorktreeID == tree.id)
+                    worktreeRow(tree, title: entry.displayName, symbol: "shippingbox", selected: selectedWorktreeID == tree.id)
                 }
             }
             .contextMenu {
@@ -181,9 +186,9 @@ struct RepositoryBrowser: View {
         }
     }
 
-    private func worktreeRow(_ tree: RepositoryWorktree, title: String, selected: Bool) -> some View {
+    private func worktreeRow(_ tree: RepositoryWorktree, title: String, symbol: String = "folder", selected: Bool) -> some View {
         Button { openWorktree(tree.id) } label: {
-            rowLabel(title, symbol: "arrow.triangle.branch", branch: tree.branch.isEmpty ? "detached" : tree.branch, selected: selected)
+            rowLabel(title, symbol: symbol, branch: tree.branch.isEmpty ? "detached" : tree.branch, selected: selected)
         }
         .buttonStyle(.plain).help(tree.directory)
         .listRowBackground(selected ? Color(reviewHex: palette.selection) : .clear)

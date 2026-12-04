@@ -13,7 +13,7 @@ struct DiffPane: View {
         let showingMarkdown = supportsMarkdown && store.markdownPreview && store.document != nil
             && store.document?.notice == nil && !store.isLoadingDiff && store.diffError == nil
         VStack(spacing: 0) {
-            HStack(spacing: 12) {
+            HStack(spacing: 8) {
                 DiffFileTitle(path: store.selectedFile?.path ?? "Changes", changeKind: changeKind)
                 if let stats = store.selectedFileStatistics { LineChangeBadge(stats: stats, filePath: store.selectedFile?.path) }
                 Spacer(minLength: 8)
@@ -22,12 +22,8 @@ struct DiffPane: View {
                     MarkdownPreviewToggle(isOn: $store.markdownPreview)
                         .disabled(store.document == nil || store.document?.notice != nil)
                 }
-                Picker("Diff layout", selection: $store.unified) {
-                    Text("Split").tag(false)
-                    Text("Unified").tag(true)
-                }
-                .labelsHidden().pickerStyle(.segmented).frame(width: 132)
-                .disabled(changeKind != .modified || showingMarkdown)
+                DiffLayoutPicker(unified: $store.unified)
+                    .disabled(changeKind != .modified || showingMarkdown)
                 Toggle(isOn: $store.collapseUnchanged) { Image(systemName: "arrow.down.right.and.arrow.up.left") }
                     .toggleStyle(IconToggleStyle()).help("Toggle Collapse Unchanged Regions")
                     .accessibilityLabel("Collapse Unchanged Regions")
@@ -35,16 +31,16 @@ struct DiffPane: View {
                 Toggle(isOn: $store.wrap) { Image(systemName: "arrow.turn.down.left") }
                     .toggleStyle(IconToggleStyle()).help("Wrap long lines").accessibilityLabel("Wrap lines")
                     .disabled(showingMarkdown)
-                HStack(spacing: 6) {
+                HStack(spacing: 2) {
                     Button { store.navigate(-1) } label: { Image(systemName: "chevron.up") }
                         .help("Previous change (⌥↑)").accessibilityLabel("Previous change")
                     Button { store.navigate(1) } label: { Image(systemName: "chevron.down") }
                         .help("Next change (⌥↓)").accessibilityLabel("Next change")
                 }
-                .buttonStyle(.borderless)
+                .buttonStyle(ToolbarCommandStyle())
                 .disabled(showingMarkdown)
                 Button { store.revealFile() } label: { Image(systemName: "folder") }
-                    .buttonStyle(.borderless).help("Reveal in Finder").accessibilityLabel("Reveal in Finder")
+                    .buttonStyle(ToolbarCommandStyle()).help("Reveal in Finder").accessibilityLabel("Reveal in Finder")
                     .disabled(store.selectedFile == nil)
             }
             .padding(.horizontal, 14).frame(height: 46).background(Color(reviewHex: palette.panel))
@@ -121,24 +117,6 @@ struct DiffFileTitle: View {
             .textSelection(.enabled).help(path)
             .accessibilityValue(changeKind == .added ? "Added file" : changeKind == .deleted ? "Deleted file" : "")
             .accessibilityIdentifier("diff-file-title")
-    }
-}
-
-/// Borderless icon toggle that marks its on state with the theme tint, like the segmented pickers.
-/// `.toggleStyle(.button)` ignores `.tint` and draws the system accent instead.
-struct IconToggleStyle: ToggleStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        Button { configuration.isOn.toggle() } label: {
-            configuration.label
-                .foregroundStyle(configuration.isOn ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
-                .frame(width: 26, height: 22)
-                .background(configuration.isOn ? AnyShapeStyle(.tint.opacity(0.2)) : AnyShapeStyle(.clear),
-                            in: RoundedRectangle(cornerRadius: 5))
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityAddTraits(.isToggle)
-        .accessibilityValue(configuration.isOn ? "On" : "Off")
     }
 }
 

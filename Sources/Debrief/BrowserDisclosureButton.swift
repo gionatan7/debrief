@@ -11,9 +11,8 @@ struct BrowserDisclosureButton: View {
         let title = isCollapsed ? "Expand all" : "Collapse all"
         Button(action: action) {
             Image(systemName: isCollapsed ? "rectangle.expand.vertical" : "rectangle.compress.vertical")
-                .frame(width: 26, height: 22).contentShape(Rectangle())
         }
-        .buttonStyle(.plain).foregroundStyle(.secondary)
+        .buttonStyle(ToolbarCommandStyle())
         .help(isEnabled ? title : disabledHelp)
         .accessibilityLabel(title)
         .accessibilityIdentifier(identifier)

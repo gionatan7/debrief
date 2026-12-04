@@ -58,7 +58,7 @@ struct DebriefApp: App {
                 .modifier(MainWindowPresentation(store: store))
         }
         .defaultSize(width: 1450, height: 880)
-        .windowToolbarStyle(.unified)
+        .windowToolbarStyle(.unified(showsTitle: false))
         .commands {
             CommandGroup(after: .appInfo) {
                 Button("Check for Updates…") { delegate.updates.check() }

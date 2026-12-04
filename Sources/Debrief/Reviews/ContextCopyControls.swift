@@ -22,8 +22,16 @@ struct CopyPromptMenu: View {
             } else {
                 Button("Copy all changes prompt") { copy("changes") }.disabled(store.files.isEmpty)
             }
-        } label: { Image(systemName: "doc.on.clipboard") }
-        .menuStyle(.borderlessButton).fixedSize().help("Copy filename, path, or context").accessibilityLabel("Copy context")
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: "doc.on.clipboard")
+                ToolbarChevron()
+            }
+            .font(.system(size: ToolbarControlSize.compact.fontSize, weight: .medium))
+            .frame(width: 30, height: ToolbarControlSize.compact.height).contentShape(Rectangle())
+        }
+        .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
+        .help("Copy filename, path, or context").accessibilityLabel("Copy context")
         .popover(isPresented: $showingFeedback) { Text(store.contextFeedback ?? "Prompt copied.").font(.callout).padding(14).frame(maxWidth: 320) }
     }
     private func copyFileValue(_ value: String?) {
@@ -40,7 +48,7 @@ struct CopyBlockPromptButton: View {
     @State private var showingFeedback = false
     var body: some View {
         Button { Task { await store.copyContext(scope: "block", blockID: blockID); showingFeedback = true } } label: { Image(systemName: "doc.on.clipboard") }
-            .buttonStyle(.borderless).help("Copy this block as a prompt").accessibilityLabel("Copy block as prompt")
+            .buttonStyle(ToolbarCommandStyle()).help("Copy this block as a prompt").accessibilityLabel("Copy block as prompt")
             .popover(isPresented: $showingFeedback) { Text(store.contextFeedback ?? "Prompt copied.").font(.callout).padding(14).frame(maxWidth: 320) }
     }
 }

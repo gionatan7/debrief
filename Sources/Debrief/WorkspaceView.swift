@@ -16,43 +16,6 @@ struct WorkspaceView: View {
                 .modifier(WorkspaceToolbarBackground(color: Color(reviewHex: palette.panel)))
         } detail: {
             VStack(spacing: 0) {
-                HStack(spacing: 12) {
-                    BrowseModeControl(mode: Binding(get: {
-                        store.reviewMode ? .reviews : store.browsingCommits ? .commits : .changes
-                    }, set: { mode in
-                        if mode == .commits {
-                            store.reviewMode = false
-                            store.browsingCommits = true
-                        } else {
-                            Task { await store.setReviewMode(mode == .reviews) }
-                        }
-                    }), palette: palette)
-                    .frame(width: 225)
-                    if !store.reviewMode && !store.browsingCommits {
-                        Picker("Compare", selection: Binding(get: { store.comparison }, set: { value in Task { await store.selectComparison(value) } })) {
-                            ForEach(Comparison.allCases) { comparison in
-                                Text(comparison.rawValue).tag(comparison)
-                            }
-                        }
-                        .labelsHidden().frame(width: 140)
-                        .accessibilityLabel("Compare")
-                        .disabled(store.repository == nil)
-                    }
-                    Spacer(minLength: 8)
-                    RepositorySyncButton(store: store)
-                    Button { store.showingPullRequest = true } label: {
-                        Label("Open Pull Request", systemImage: "arrow.triangle.pull").labelStyle(.iconOnly)
-                    }
-                    .buttonStyle(.borderless).help("Open Pull Request (⇧⌘O)")
-                    .accessibilityLabel("Open Pull Request")
-                    Button { Task { await store.refresh(discoverRepositories: true) } } label: {
-                        Label("Refresh", systemImage: "arrow.clockwise").labelStyle(.iconOnly)
-                    }
-                    .buttonStyle(.borderless).help("Refresh changes (⌘R)")
-                    .accessibilityLabel("Refresh")
-                }
-                .padding(.horizontal, 14).frame(height: 46)
-                Divider()
                 if !store.reviewMode && !store.browsingCommits && store.comparison.usesBase {
                     BaseComparisonControls(store: store)
                     Divider()
@@ -74,35 +37,15 @@ struct WorkspaceView: View {
             }
             .background(Color(reviewHex: palette.panel), ignoresSafeAreaEdges: .top)
             .modifier(WorkspaceToolbarBackground(color: Color(reviewHex: palette.panel)))
+            .toolbar { workspaceToolbar() }
         }
         .navigationSplitViewStyle(.balanced)
         .navigationTitle(store.repositoryTitle)
-        .modifier(RepositoryTitleVisibility())
         .environment(\.reviewPalette, palette)
         .environment(store)
         .preferredColorScheme(store.theme.colorScheme)
         .foregroundStyle(Color(reviewHex: palette.foreground))
         .tint(Color(reviewHex: palette.accent))
-        .toolbar {
-            ToolbarItem(placement: .navigation) {
-                Menu {
-                    ForEach(store.organizedRepositoryCatalog(all: true)) { entry in
-                        Button(entry.name) { Task { try? await store.selectCatalogRepository(entry.id) } }
-                    }
-                    Divider()
-                    Button("All repositories") { columnVisibility = .all; store.showProjects() }
-                } label: {
-                    Text(store.repositoryTitle).font(.headline).lineLimit(1)
-                }
-                .menuStyle(.borderlessButton).frame(maxWidth: 250)
-                .accessibilityLabel("Switch repository")
-            }
-            if columnVisibility == .detailOnly, let repository = store.repository, !store.browsingProjects {
-                ToolbarItem(placement: .navigation) {
-                    CurrentBranchMenu(store: store, repository: repository)
-                }
-            }
-        }
         .task { await store.startup() }
         .sheet(isPresented: $store.showingPullRequest) { PullRequestViewer() }
         .confirmationDialog("Undo Last Commit?",
@@ -122,6 +65,91 @@ struct WorkspaceView: View {
             Button("OK") { store.deepLinkError = nil }
         } message: { Text(store.deepLinkError ?? "") }
     }
+
+    @ToolbarContentBuilder
+    private func workspaceToolbar() -> some ToolbarContent {
+        if columnVisibility == .detailOnly {
+            ToolbarItem(placement: .navigation) {
+                RepositoryToolbarMenu(store: store) {
+                    columnVisibility = .all
+                    store.showProjects()
+                }
+            }
+            if let repository = store.repository, !store.browsingProjects {
+                ToolbarItem(placement: .navigation) {
+                    CurrentBranchMenu(store: store, repository: repository)
+                }
+            }
+        }
+        if #available(macOS 26, *) {
+            ToolbarSpacer(.flexible)
+        } else {
+            ToolbarItem { Spacer(minLength: 0) }
+        }
+        ToolbarItem {
+            HStack(spacing: 8) {
+                // Changes-only controls extend into the flexible space before the mode switch.
+                if !store.reviewMode && !store.browsingCommits {
+                    ComparisonScopeControl(store: store)
+                }
+                ToolbarSegments(selection: Binding(get: {
+                    store.reviewMode ? .reviews : store.browsingCommits ? .commits : .changes
+                }, set: { mode in
+                    if mode == .commits {
+                        store.reviewMode = false
+                        store.browsingCommits = true
+                    } else {
+                        Task { await store.setReviewMode(mode == .reviews) }
+                    }
+                }), options: BrowseMode.allCases, name: "Browse", size: .regular, title: \.rawValue)
+                .frame(width: 225)
+                RepositorySyncButton(store: store)
+                Menu {
+                    Button("Open Pull Request…", systemImage: "arrow.triangle.pull") { store.showingPullRequest = true }
+                    Button("Refresh Changes", systemImage: "arrow.clockwise") {
+                        Task { await store.refresh(discoverRepositories: true) }
+                    }
+                } label: {
+                    Label("More workspace actions", systemImage: "ellipsis").labelStyle(.iconOnly)
+                        .font(.system(size: ToolbarControlSize.regular.fontSize, weight: .medium))
+                        .frame(width: ToolbarControlSize.regular.height, height: ToolbarControlSize.regular.height)
+                        .contentShape(Rectangle())
+                }
+                .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden)
+                .help("More workspace actions")
+                .accessibilityIdentifier("workspace-actions")
+            }
+            .accessibilityElement(children: .contain)
+        }
+    }
+}
+
+private struct ComparisonScopeControl: View {
+    let store: WorkspaceStore
+    @State private var showingChoices = false
+
+    var body: some View {
+        Button { showingChoices.toggle() } label: {
+            ToolbarSelectorLabel(title: store.comparison.rawValue, width: 128)
+        }
+        .buttonStyle(.plain)
+        .help("Comparison scope · \(store.comparison.rawValue)")
+        .accessibilityLabel("Compare")
+        .accessibilityValue(store.comparison.rawValue)
+        .accessibilityIdentifier("comparison-scope")
+        .disabled(store.repository == nil)
+        .popover(isPresented: $showingChoices, arrowEdge: .bottom) {
+            Picker("Compare", selection: Binding(get: { store.comparison }, set: { value in
+                showingChoices = false
+                Task { await store.selectComparison(value) }
+            })) {
+                ForEach(Comparison.allCases) { comparison in
+                    Text(comparison.rawValue).tag(comparison)
+                }
+            }
+            .pickerStyle(.radioGroup).labelsHidden().padding(12)
+        }
+    }
 }
 
 private struct WorkspaceToolbarBackground: ViewModifier {
@@ -139,48 +167,55 @@ private struct WorkspaceToolbarBackground: ViewModifier {
     }
 }
 
-private struct RepositoryTitleVisibility: ViewModifier {
-    func body(content: Content) -> some View {
-        if #available(macOS 15, *) { content.toolbar(removing: .title) }
-        else { content }
+private struct RepositoryToolbarMenu: View {
+    let store: WorkspaceStore
+    let showRepositories: () -> Void
+
+    private var title: String {
+        guard !store.browsingProjects else { return "Repositories" }
+        if let repository = store.repository, let worktree = store.selectedCatalogWorktree,
+           repository.directory != worktree.directory { return repository.name }
+        return store.repositoryTitle
+    }
+
+    var body: some View {
+        Menu {
+            if !store.browsingProjects, store.repositories.count > 1 {
+                Section("This worktree") {
+                    ForEach(store.repositories) { repository in
+                        Button {
+                            Task { await store.selectRepository(repository.id) }
+                        } label: {
+                            if repository.id == store.selectedRepositoryID {
+                                Label(repository.name, systemImage: "checkmark")
+                            } else {
+                                Text(repository.name)
+                            }
+                        }
+                    }
+                }
+            }
+            ForEach(store.organizedRepositoryCatalog(all: true)) { entry in
+                Button(entry.displayName) {
+                    Task { do { try await store.selectCatalogRepository(entry.id) } catch { store.projectError = error.localizedDescription } }
+                }
+            }
+            Divider()
+            Button("All repositories", action: showRepositories)
+        } label: {
+            ToolbarSelectorLabel(title: title, icon: Image(systemName: "shippingbox"))
+        }
+        .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden)
+        .frame(width: 165, alignment: .leading)
+        .help("Switch repository · \(title)")
+        .accessibilityLabel("Switch repository")
+        .accessibilityValue(title)
+        .accessibilityIdentifier("toolbar-repository")
+        .disabled(store.pendingRepositoryID != nil)
     }
 }
 
 private enum BrowseMode: String, CaseIterable { case changes = "Changes", commits = "Commits", reviews = "Reviews" }
-
-// Explicit segment surfaces keep theme colors when the toolbar applies its monochrome control appearance.
-private struct BrowseModeControl: View {
-    @Binding var mode: BrowseMode
-    let palette: ReviewPalette
-
-    var body: some View {
-        let accent = Color(reviewHex: palette.accent)
-        let rgb = NSColor(accent).usingColorSpace(.sRGB)!
-        let linear = [rgb.redComponent, rgb.greenComponent, rgb.blueComponent].map { component in
-            component <= 0.04045 ? component / 12.92 : pow((component + 0.055) / 1.055, 2.4)
-        }
-        let luminance = linear[0] * 0.2126 + linear[1] * 0.7152 + linear[2] * 0.0722
-        let selectedText: Color = luminance > 0.179 ? .black : .white
-        HStack(spacing: 1) {
-            ForEach(BrowseMode.allCases, id: \.self) { item in
-                Button { mode = item } label: {
-                    Text(item.rawValue)
-                        .font(.system(size: 13, weight: .medium))
-                        .frame(maxWidth: .infinity).frame(height: 26)
-                        .foregroundStyle(mode == item ? selectedText : Color(reviewHex: palette.foreground))
-                        .background(mode == item ? accent : .clear, in: RoundedRectangle(cornerRadius: 5))
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityAddTraits(mode == item ? .isSelected : [])
-            }
-        }
-        .padding(2)
-        .background(Color(reviewHex: palette.panel), in: RoundedRectangle(cornerRadius: 7))
-        .overlay { RoundedRectangle(cornerRadius: 7).strokeBorder(Color(reviewHex: palette.border), lineWidth: 1) }
-        .accessibilityElement(children: .contain).accessibilityLabel("Browse")
-    }
-}
 
 private struct WorkspaceSidebar: View {
     @Bindable var store: WorkspaceStore
@@ -197,7 +232,7 @@ private struct WorkspaceSidebar: View {
                     Button { store.addRepository() } label: {
                         Label("Add Repository", systemImage: "plus").labelStyle(.iconOnly)
                     }
-                    .buttonStyle(.borderless)
+                    .buttonStyle(ToolbarCommandStyle(size: .regular))
                     .help("Add repository (⌘O)")
                     .accessibilityIdentifier("add-repository")
                 } else {
@@ -206,15 +241,24 @@ private struct WorkspaceSidebar: View {
                 if !store.browsingProjects, let entry = store.selectedCatalogRepository {
                     if entry.worktrees.count > 1 {
                         let labels = DirectoryNames.labels(for: entry.worktrees.map(\.directory))
-                        Picker("Worktree", selection: Binding(get: { store.selectedCatalogWorktree?.id ?? entry.directory }, set: { value in
-                            Task { do { try await store.selectWorktree(value) } catch { store.projectError = error.localizedDescription } }
-                        })) {
-                            ForEach(store.recentWorktrees(in: entry)) { tree in
-                                Text("\(labels[tree.directory] ?? tree.directory) · \(tree.branch.isEmpty ? "detached" : tree.branch)").tag(tree.id)
+                        let directory = store.selectedCatalogWorktree?.directory ?? entry.directory
+                        let title = labels[directory] ?? directory
+                        Menu {
+                            Picker("Worktree", selection: Binding(get: { store.selectedCatalogWorktree?.id ?? entry.directory }, set: { value in
+                                Task { do { try await store.selectWorktree(value) } catch { store.projectError = error.localizedDescription } }
+                            })) {
+                                ForEach(store.recentWorktrees(in: entry)) { tree in
+                                    Text("\(labels[tree.directory] ?? tree.directory) · \(tree.branch.isEmpty ? "detached" : tree.branch)").tag(tree.id)
+                                }
                             }
+                            .pickerStyle(.inline).labelsHidden()
+                        } label: {
+                            ToolbarSelectorLabel(title: title, icon: Image(systemName: "folder"))
                         }
-                        .labelsHidden().pickerStyle(.menu).frame(maxWidth: 135)
-                        .accessibilityLabel("Switch worktree").accessibilityIdentifier("switch-worktree")
+                        .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).frame(maxWidth: 135)
+                        .layoutPriority(1)
+                        .help(directory)
+                        .accessibilityLabel("Switch worktree").accessibilityValue(title).accessibilityIdentifier("switch-worktree")
                         .disabled(store.isLoadingRepositories)
                     }
                 }

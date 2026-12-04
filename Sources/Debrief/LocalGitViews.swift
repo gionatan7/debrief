@@ -8,12 +8,9 @@ struct CurrentBranchMenu: View {
     var body: some View {
         let title = repository.isDetached ? "Detached HEAD" : repository.branch
         Button { showingBranches.toggle() } label: {
-            HStack(spacing: 5) {
-                Label(title, systemImage: "arrow.triangle.branch").lineLimit(1).truncationMode(.middle)
-                Image(systemName: "chevron.down").font(.caption2.weight(.semibold))
-            }
+            ToolbarSelectorLabel(title: title, icon: repository.isDetached ? GitRefIcon.commit : GitRefIcon.branch)
         }
-        .buttonStyle(.bordered)
+        .buttonStyle(.plain)
         .frame(maxWidth: 130)
         .help("Switch the checked-out branch in \(repository.name) · \(title)")
         .accessibilityLabel("Current branch")
@@ -58,7 +55,8 @@ private struct LocalBranchPicker: View {
                                 let otherWorktree = branch.worktree != nil && branch.worktree != repository.directory
                                 Button { select(branch) } label: {
                                     HStack {
-                                        Image(systemName: current ? "checkmark" : "arrow.triangle.branch").frame(width: 14)
+                                        (current ? Image(systemName: "checkmark") : GitRefIcon.branch)
+                                            .frame(width: 14).accessibilityHidden(true)
                                         Text(branch.name).lineLimit(1).truncationMode(.middle)
                                         Spacer(minLength: 4)
                                         if otherWorktree {

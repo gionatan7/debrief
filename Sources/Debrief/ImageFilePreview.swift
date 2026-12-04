@@ -41,10 +41,10 @@ struct ImageFilePreview: View {
         let selected = side == "before" ? images?.original : images?.modified
         VStack(spacing: 0) {
             HStack {
-                Picker("Image version", selection: $side) {
-                    Text(document.originalLabel).tag("before")
-                    Text(document.modifiedLabel).tag("after")
-                }.pickerStyle(.segmented).labelsHidden().frame(maxWidth: 300)
+                ToolbarSegments(selection: $side, options: ["before", "after"], name: "Image version") {
+                    $0 == "before" ? document.originalLabel : document.modifiedLabel
+                }
+                .frame(maxWidth: 300)
                 Spacer()
                 if let selected { Text("\(selected.width) × \(selected.height)\(selected.frames > 1 ? " · First frame" : "")").foregroundStyle(.secondary) }
             }.font(.system(size: 12)).padding(12)
@@ -89,7 +89,7 @@ struct ZoomableImage: View {
                 Button("100%") { zoom = 1 }.help("Show actual pixels")
                 Spacer()
                 if let label { Text(label).foregroundStyle(.secondary) }
-            }.font(.system(size: 12)).padding(12).disabled(image == nil)
+            }.buttonStyle(ToolbarCommandStyle()).font(.system(size: 12)).padding(12).disabled(image == nil)
             Divider()
             GeometryReader { geometry in
                 Group {
