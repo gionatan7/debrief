@@ -31,6 +31,10 @@ final class WorkspaceStore {
     var syncAction: RepositorySyncAction?
     var discardedFiles: [DiscardedFile] = []
     var fileActionInProgress = false
+    var commitDrafts: [String: CommitDraft] = [:]
+    var pendingCommitUndo: UndoCommitRequest?
+    var checkingUndo = false
+    var showingPullRequest = false
     var fileActionError: String? { didSet { recordDiagnosticError("file_action.failed", previous: oldValue, current: fileActionError) } }
     @ObservationIgnored let fileDiscardService: FileDiscardService
     @ObservationIgnored var repositorySyncRequest = UUID()

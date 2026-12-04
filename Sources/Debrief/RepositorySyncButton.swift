@@ -3,6 +3,7 @@ import SwiftUI
 struct RepositorySyncButton: View {
     let store: WorkspaceStore
     @Environment(\.reviewPalette) private var palette
+    @State private var blockedReason: String?
 
     private var state: RepositorySyncState? {
         store.repositorySyncState.flatMap { $0.repositoryID == store.selectedRepositoryID ? $0 : nil }
@@ -12,18 +13,25 @@ struct RepositorySyncButton: View {
         let border = Color(reviewHex: palette.border)
         let outline = RoundedRectangle(cornerRadius: 7)
         HStack(spacing: 0) {
-            Button { perform(state?.primaryAction ?? .fetch) } label: {
+            Button {
+                if state?.hasConflicts == true {
+                    blockedReason = "Resolve and stage the conflicting files, then finish the Git operation. You can also abort it in Git."
+                } else {
+                    perform(state?.primaryAction ?? .fetch)
+                }
+            } label: {
                 HStack(spacing: 6) {
                     if store.syncingRepositoryID != nil { ProgressView().controlSize(.small) }
-                    else { Image(systemName: (state?.primaryAction ?? .fetch).symbol) }
-                    Text(store.syncingRepositoryID != nil ? store.syncAction?.progress ?? "Syncing…" : state.map { $0.title(for: $0.primaryAction) } ?? (store.repositorySyncStatusError == nil ? "Fetch" : "Git unavailable"))
+                    else { Image(systemName: state?.hasConflicts == true ? "exclamationmark.triangle" : (state?.primaryAction ?? .fetch).symbol) }
+                    Text(primaryTitle)
                         .lineLimit(1)
+                        .monospacedDigit()
                 }
                 .font(.system(size: 13, weight: .semibold))
                 .padding(.horizontal, 10).frame(height: 30)
                 .contentShape(Rectangle())
             }
-            .disabled(state == nil || state?.unavailableReason(for: state?.primaryAction ?? .fetch) != nil)
+            .disabled(state == nil)
             .help(state.flatMap { $0.unavailableReason(for: $0.primaryAction) } ?? store.repositorySyncStatusError ?? "Sync the selected repository")
             .accessibilityIdentifier("repository-sync")
             Rectangle().fill(border).frame(width: 1, height: 30)
@@ -31,11 +39,7 @@ struct RepositorySyncButton: View {
             Menu {
                 ForEach(RepositorySyncAction.allCases, id: \.self) { action in
                     Button(state?.title(for: action) ?? action.title, systemImage: action.symbol) { perform(action) }
-                        .disabled(state == nil || state?.unavailableReason(for: action) != nil)
-                }
-                if let state, let reason = state.unavailableReason(for: state.primaryAction) {
-                    Divider()
-                    Text(reason)
+                        .disabled(state == nil)
                 }
             } label: {
                 Image(systemName: "chevron.down")
@@ -54,12 +58,28 @@ struct RepositorySyncButton: View {
         .overlay { outline.strokeBorder(border, lineWidth: 1).allowsHitTesting(false) }
         .disabled(store.repository == nil || store.pendingRepositoryID != nil || store.isLoadingRepositories || store.syncingRepositoryID != nil || store.fileActionInProgress)
         .task(id: store.repository) { await store.loadRepositorySyncState() }
-        .alert("Git operation failed", isPresented: Binding(get: { store.repositorySyncError != nil }, set: { if !$0 { store.repositorySyncError = nil } })) {
-            Button("OK") { store.repositorySyncError = nil }
-        } message: { Text(store.repositorySyncError ?? "") }
+        .alert(blockedReason == nil ? "Git operation failed" : "Cannot sync this branch", isPresented: Binding(
+            get: { blockedReason != nil || store.repositorySyncError != nil },
+            set: { if !$0 { blockedReason = nil; store.repositorySyncError = nil } }
+        )) {
+            Button("OK") { blockedReason = nil; store.repositorySyncError = nil }
+        } message: { Text(blockedReason ?? store.repositorySyncError ?? "") }
+    }
+
+    private var primaryTitle: String {
+        if store.syncingRepositoryID != nil { return store.syncAction?.progress ?? "Syncing…" }
+        if let state {
+            if state.hasConflicts { return "Resolve conflicts" }
+            return state.title(for: state.primaryAction)
+        }
+        return store.repositorySyncStatusError == nil ? "Fetch" : "Git unavailable"
     }
 
     private func perform(_ action: RepositorySyncAction) {
+        if let reason = state?.unavailableReason(for: action) {
+            blockedReason = reason
+            return
+        }
         Task {
             do { try await store.synchronizeRepository(action) }
             catch { store.repositorySyncError = error.localizedDescription }

@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct CommitHistorySidebar: View {
+    let store: WorkspaceStore
     let repository: Repository
     @Bindable var history: CommitHistory
     let compare: (GitCommit) -> Void
@@ -30,7 +31,14 @@ struct CommitHistorySidebar: View {
                             .contentShape(Rectangle())
                             .tag(commit.id)
                             .help(commit.shortID + " · " + commit.date.formatted(date: .abbreviated, time: .shortened))
-                            .contextMenu { Button("Compare with This Commit") { compare(commit) } }
+                            .contextMenu {
+                                Button("Compare with This Commit") { compare(commit) }
+                                if commit.id == repository.head, !repository.isDetached {
+                                    Divider()
+                                    Button("Undo Last Commit…") { store.pendingCommitUndo = UndoCommitRequest(repository: repository, commit: commit) }
+                                        .disabled(store.fileActionsDisabled || commit.parents.count != 1)
+                                }
+                            }
                         }
                         if history.hasMore {
                             Button("Load Older Commits") { Task { await history.loadPage(in: repository) } }
@@ -142,6 +150,17 @@ struct CommitDiffPane: View {
                         .font(.headline).lineLimit(1)
                     Spacer(minLength: 4)
                     Text(commit.shortID).font(.caption.monospaced()).foregroundStyle(.secondary).textSelection(.enabled)
+                    if let repository, commit.id == repository.head, !repository.isDetached, commit.parents.count == 1 {
+                        if store.checkingUndo {
+                            ProgressView().controlSize(.small).accessibilityLabel("Checking remotes")
+                        } else {
+                            Button("Undo Last Commit…") {
+                                store.pendingCommitUndo = UndoCommitRequest(repository: repository, commit: commit)
+                            }
+                            .controlSize(.small)
+                            .disabled(store.fileActionsDisabled)
+                        }
+                    }
                 }
                 .padding(.horizontal, 14).frame(height: 42)
                 Divider()

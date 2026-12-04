@@ -3,12 +3,13 @@ import Observation
 
 struct GitCommit: Identifiable, Sendable {
     let id: String
-    let firstParent: String?
+    let parents: [String]
     let author: String
     let date: Date
     let subject: String
 
     var shortID: String { String(id.prefix(8)) }
+    var firstParent: String? { parents.first }
 }
 
 extension GitService {
@@ -25,7 +26,7 @@ extension GitService {
         for index in stride(from: 0, to: max(0, fields.count - 4), by: 5) {
             guard let seconds = Int64(fields[index + 3]) else { throw RepositoryError(message: "Git returned an invalid commit date.") }
             commits.append(GitCommit(
-                id: String(fields[index]), firstParent: fields[index + 1].split(separator: " ").first.map(String.init),
+                id: String(fields[index]), parents: fields[index + 1].split(separator: " ").map(String.init),
                 author: String(fields[index + 2]), date: Date(timeIntervalSince1970: TimeInterval(seconds)),
                 subject: String(fields[index + 4])
             ))

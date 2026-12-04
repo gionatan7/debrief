@@ -40,7 +40,6 @@ struct RepositorySyncState: Equatable, Encodable, Sendable {
         if hasConflicts { return "Resolve the repository's conflicts first." }
         if action == .pull {
             if remoteBranch == nil { return "This branch has no upstream. Publish it first." }
-            if ahead > 0 && behind > 0 { return "The branches have diverged. Reconcile them before pulling or pushing." }
             if hasChanges { return "Commit or stash your changes before pulling." }
         }
         if action == .push && remoteBranch != nil && behind > 0 { return "Pull the incoming commits before pushing." }
@@ -69,7 +68,7 @@ extension GitService {
                                    hasConflicts: repository.changes.contains(where: \.isConflicted))
     }
 
-    /// Performs one explicit remote operation. Pulls fast-forward only and pushes never force.
+    /// Performs one explicit remote operation. Pulls fast-forward when possible and merge when needed.
     static func synchronize(_ action: RepositorySyncAction, in repository: Repository, expected: RepositorySyncState) async throws -> RepositorySyncState {
         let current = try await status(repository)
         let state = try await syncState(in: current)
@@ -86,8 +85,8 @@ extension GitService {
             arguments = ["fetch", "--no-recurse-submodules", "--", remote]
         case .pull:
             guard let branch = state.remoteBranch else { throw ControlError("This branch has no upstream.") }
-            // Explicit flags also override user settings that would rebase or autostash.
-            arguments = ["-c", "merge.autostash=false", "pull", "--ff-only", "--no-rebase", "--no-autostash", "--no-recurse-submodules", "--", remote, branch]
+            arguments = ["-c", "merge.autostash=false", "pull", "--ff", "--no-rebase", "--no-squash", "--no-edit",
+                         "--no-autostash", "--no-recurse-submodules", "--", remote, branch]
         case .push:
             let destination = state.remoteBranch ?? "refs/heads/" + state.branch
             arguments = ["push", "--porcelain", "--no-force", "--no-follow-tags", "--recurse-submodules=no"]
@@ -95,6 +94,10 @@ extension GitService {
         }
         let output = try await command(repository.directory, arguments)
         guard output.status == 0 else {
+            if action == .pull, let interrupted = try? await status(repository),
+               interrupted.changes.contains(where: \.isConflicted) {
+                throw ControlError("Pull stopped at a merge conflict. Resolve and stage the conflicting files, then run git merge --continue. To cancel the merge, run git merge --abort.")
+            }
             let message = String(decoding: output.error.isEmpty ? output.data : output.error, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
             throw RepositoryError(message: String((message.isEmpty ? "Git \(action.rawValue) failed." : message).prefix(4096)))
         }
@@ -142,6 +145,9 @@ extension WorkspaceStore {
             if selectedRepositoryID == repository.id {
                 await refresh()
                 await loadRepositorySyncState()
+                if action == .pull, selectedRepositoryID == repository.id, repositorySyncState?.hasConflicts == true, !browsingProjects {
+                    await selectComparison(.combined)
+                }
             }
             throw error
         }

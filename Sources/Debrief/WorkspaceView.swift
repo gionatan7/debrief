@@ -40,6 +40,11 @@ struct WorkspaceView: View {
                     }
                     Spacer(minLength: 8)
                     RepositorySyncButton(store: store)
+                    Button { store.showingPullRequest = true } label: {
+                        Label("Open Pull Request", systemImage: "arrow.triangle.pull").labelStyle(.iconOnly)
+                    }
+                    .buttonStyle(.borderless).help("Open Pull Request (⇧⌘O)")
+                    .accessibilityLabel("Open Pull Request")
                     Button { Task { await store.refresh(discoverRepositories: true) } } label: {
                         Label("Refresh", systemImage: "arrow.clockwise").labelStyle(.iconOnly)
                     }
@@ -92,10 +97,25 @@ struct WorkspaceView: View {
                 .menuStyle(.borderlessButton).frame(maxWidth: 250)
                 .accessibilityLabel("Switch repository")
             }
+            if columnVisibility == .detailOnly, let repository = store.repository, !store.browsingProjects {
+                ToolbarItem(placement: .navigation) {
+                    CurrentBranchMenu(store: store, repository: repository)
+                }
+            }
         }
         .task { await store.startup() }
+        .sheet(isPresented: $store.showingPullRequest) { PullRequestViewer() }
+        .confirmationDialog("Undo Last Commit?",
+                            isPresented: Binding(get: { store.pendingCommitUndo != nil }, set: { if !$0 { store.pendingCommitUndo = nil } }),
+                            presenting: store.pendingCommitUndo) { request in
+            Button("Undo Commit", role: .destructive) {
+                Task { await store.undoLastCommit(request.commit, in: request.repository) }
+            }
+        } message: { request in
+            Text("\(request.commit.subject) (\(request.commit.shortID))\n\nDebrief checks the configured remotes first. The branch moves back one commit. The index and working files stay intact.")
+        }
         .onChange(of: store.browsingProjects) { if store.browsingProjects { columnVisibility = .all } }
-        .alert("File operation failed", isPresented: Binding(get: { store.fileActionError != nil }, set: { if !$0 { store.fileActionError = nil } })) {
+        .alert("Operation failed", isPresented: Binding(get: { store.fileActionError != nil }, set: { if !$0 { store.fileActionError = nil } })) {
             Button("OK") { store.fileActionError = nil }
         } message: { Text(store.fileActionError ?? "") }
         .alert("Couldn’t open Debrief link", isPresented: Binding(get: { store.deepLinkError != nil }, set: { if !$0 { store.deepLinkError = nil } })) {
@@ -193,12 +213,13 @@ private struct WorkspaceSidebar: View {
                                 Text("\(labels[tree.directory] ?? tree.directory) · \(tree.branch.isEmpty ? "detached" : tree.branch)").tag(tree.id)
                             }
                         }
-                        .labelsHidden().pickerStyle(.menu).frame(maxWidth: 220)
+                        .labelsHidden().pickerStyle(.menu).frame(maxWidth: 135)
                         .accessibilityLabel("Switch worktree").accessibilityIdentifier("switch-worktree")
                         .disabled(store.isLoadingRepositories)
-                    } else if let branch = store.repositories.first(where: { $0.id == store.selectedCatalogWorktree?.id })?.branch, !branch.isEmpty {
-                        Text(branch).font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1)
                     }
+                }
+                if !store.browsingProjects, let repository = store.repository {
+                    CurrentBranchMenu(store: store, repository: repository)
                 }
             }
             .padding(.horizontal, 12).frame(height: 46)
@@ -216,7 +237,7 @@ private struct WorkspaceSidebar: View {
                             .allowsHitTesting(!store.browsingCommits)
                             .accessibilityHidden(store.browsingCommits)
                         if store.browsingCommits, let repository = store.repository, !store.browsingProjects {
-                            CommitHistorySidebar(repository: repository, history: history) { commit in
+                            CommitHistorySidebar(store: store, repository: repository, history: history) { commit in
                                 Task {
                                     guard store.selectedRepositoryID == repository.id, store.pendingRepositoryID == nil else { return }
                                     await store.selectComparison(.baseline, baseline: commit.id, includeUncommitted: false)

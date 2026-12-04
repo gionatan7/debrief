@@ -60,15 +60,17 @@ enum GitService {
     }
 
     /// Runs Git with literal paths and optional index writes disabled.
-    static func command(_ directory: String, _ arguments: [String]) async throws -> CommandOutput {
-        try await CommandRunner.run(executable, ["--no-optional-locks", "--literal-pathspecs", "-C", directory] + arguments)
+    static func command(_ directory: String, _ arguments: [String], input: Data? = nil, maximumOutputSize: Int? = nil) async throws -> CommandOutput {
+        try await CommandRunner.run(executable, ["--no-optional-locks", "--literal-pathspecs", "-C", directory] + arguments,
+                                    input: input, maximumOutputSize: maximumOutputSize)
     }
 
-    static func checked(_ directory: String, _ arguments: [String]) async throws -> Data {
-        let output = try await command(directory, arguments)
+    static func checked(_ directory: String, _ arguments: [String], input: Data? = nil) async throws -> Data {
+        let output = try await command(directory, arguments, input: input)
         guard output.status == 0 else {
             DiagnosticLog.shared.error("git.failed", fields: ["command": arguments.first ?? "unknown", "status": String(output.status)])
-            throw RepositoryError(message: String(decoding: output.error, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines))
+            let details = String(decoding: output.error.isEmpty ? output.data : output.error, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+            throw RepositoryError(message: details.isEmpty ? "Git \(arguments.first ?? "command") failed." : String(details.prefix(4096)))
         }
         return output.data
     }

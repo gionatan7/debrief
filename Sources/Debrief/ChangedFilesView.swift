@@ -148,6 +148,14 @@ struct ChangedFilesView: View {
                     .accessibilityAddTraits(.isHeader)
                     .accessibilityValue(disclosure.collapsedSections.contains(section.comparison) ? "Collapsed" : "Expanded")
                     .accessibilityIdentifier("toggle-file-section-\(section.comparison.controlName)")
+                    .contextMenu {
+                        if let directory = store.repository?.directory,
+                           section.comparison == .staged || section.comparison == .unstaged {
+                            let paths = Set(section.changes.filter { !$0.file.isConflicted }.map { $0.file.path })
+                            StageFilesButton(paths: paths, staged: section.comparison == .unstaged,
+                                             directory: directory, label: store.filter.isEmpty ? "All Files" : "Matching Files")
+                        }
+                    }
                     .selectionDisabled()
                     .listRowSeparator(.hidden)
                     .listRowInsets(EdgeInsets(top: 0, leading: 10, bottom: 0, trailing: 8))
@@ -194,26 +202,33 @@ struct ChangedFilesView: View {
             }
             Divider()
             HStack {
-                Text("\(fileCount) files")
-                if let progress = store.buildCountProgress {
-                    HStack(spacing: 5) {
-                        ProgressView().controlSize(.small)
-                        Text("\(progress.completed)/\(progress.total)").monospacedDigit()
+                Group {
+                    Text("\(fileCount) files")
+                    if let progress = store.buildCountProgress {
+                        HStack(spacing: 5) {
+                            ProgressView().controlSize(.small)
+                            Text("\(progress.completed)/\(progress.total)").monospacedDigit()
+                        }
+                        .help("Calculating Build line counts")
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel("Calculating Build line counts")
+                        .accessibilityValue("\(progress.completed) of \(progress.total) files")
                     }
-                    .help("Calculating Build line counts")
-                    .accessibilityElement(children: .ignore)
-                    .accessibilityLabel("Calculating Build line counts")
-                    .accessibilityValue("\(progress.completed) of \(progress.total) files")
                 }
+                .font(.caption).foregroundStyle(.secondary)
                 Spacer()
                 if !store.reviewMode, let repository = store.repository, repository.changes.contains(where: \.isConflicted) {
-                    Label("Conflicts", systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
+                    Label("Conflicts", systemImage: "exclamationmark.triangle").font(.caption).foregroundStyle(.orange)
+                }
+                if !store.reviewMode, !store.comparison.usesBase, let repository = store.repository {
+                    CommitStagedButton(store: store, repository: repository)
                 }
             }
-            .font(.caption).foregroundStyle(.secondary).padding(.leading, 26).padding(.trailing, 10).padding(.vertical, 12)
+            .padding(.leading, 26).padding(.trailing, 10).padding(.vertical, 12)
             if store.reviewMode { Divider(); ReviewNavigationFooter(store: store) }
         }
         .background(Color(reviewHex: palette.sidebar))
+        .environment(store)
         .onChange(of: sections, initial: true) { if store.fileTree { rebuildTrees(revealCurrentSelection: trees.isEmpty) } }
         .onChange(of: store.fileTree) { if store.fileTree { rebuildTrees(revealCurrentSelection: true) } }
         .onChange(of: selection) { if store.fileTree { revealSelection() } }
@@ -312,7 +327,16 @@ struct ChangedFileTree: View {
                 .help(row.path).accessibilityLabel(row.name)
                 .accessibilityValue(expandedFolders.contains(row.id) ? "Expanded" : "Collapsed")
                 .accessibilityIdentifier("folder-\(row.comparison.rawValue)-\(row.path)")
-                .contextMenu { FileRowContextMenu(path: row.path, repositoryDirectory: repositoryDirectory) }
+                .contextMenu {
+                    if reviewID == nil, let directory = repositoryDirectory,
+                       row.comparison == .staged || row.comparison == .unstaged {
+                        let descendants = nodes.flatMap { $0.filePaths(in: row.path) }
+                        StageFilesButton(paths: Set(descendants), staged: row.comparison == .unstaged,
+                                         directory: directory, label: "Files in Folder")
+                        Divider()
+                    }
+                    FileRowContextMenu(path: row.path, repositoryDirectory: repositoryDirectory)
+                }
                 .listRowSeparator(.hidden)
                 .listRowInsets(EdgeInsets(top: 0, leading: 10 + indentation + CGFloat(row.depth) * 16, bottom: 0, trailing: 8))
             }
@@ -365,12 +389,48 @@ struct ChangedFileRow: View {
             Text(change.status)
                 .font(.system(size: 11, weight: .medium, design: .monospaced))
                 .foregroundStyle(statusColor).frame(width: 12)
+            if let directory = repositoryDirectory, !change.file.isConflicted,
+               change.comparison == .staged || change.comparison == .unstaged {
+                StageFilesButton(paths: [change.file.path], staged: change.comparison == .unstaged,
+                                 directory: directory, label: "File")
+                    .labelStyle(.iconOnly)
+                    .buttonStyle(.borderless)
+                    .font(.system(size: 11, weight: .medium))
+            }
         }
         .frame(height: 24)
         .contentShape(Rectangle())
         .contextMenu { FileRowContextMenu(path: change.file.path, repositoryDirectory: repositoryDirectory, comparison: change.comparison, allowsDiscard: !change.file.isSubmodule, originalPath: change.file.indexStatus == "R" || change.file.worktreeStatus == "R" ? change.file.originalPath : nil) }
         .accessibilityElement(children: .combine)
         .accessibilityIdentifier("change-\(change.comparison.rawValue)-\(change.file.path)")
+    }
+}
+
+private extension ChangeTreeNode {
+    func filePaths(in folder: String) -> [String] {
+        guard path == folder || path.hasPrefix(folder + "/") || folder.hasPrefix(path + "/") else { return [] }
+        if let change { return change.file.isConflicted ? [] : [change.file.path] }
+        return children.flatMap { $0.filePaths(in: folder) }
+    }
+}
+
+private struct StageFilesButton: View {
+    @Environment(WorkspaceStore.self) private var store
+    let paths: Set<String>
+    let staged: Bool
+    let directory: String
+    let label: String
+
+    var body: some View {
+        let title = (staged ? "Stage " : "Unstage ") + label
+        Button {
+            Task { await store.setStaged(paths, staged: staged, directory: directory) }
+        } label: {
+            Label(title, systemImage: staged ? "plus.circle" : "minus.circle")
+        }
+        .disabled(paths.isEmpty || store.fileActionsDisabled || store.pendingRepositoryID != nil)
+        .help(title)
+        .accessibilityLabel(title)
     }
 }
 
@@ -402,6 +462,11 @@ private struct FileRowContextMenu: View {
                     copy(link.absoluteString)
                 }
             }.disabled(repositoryDirectory == nil)
+        }
+        if let directory = repositoryDirectory, let comparison,
+           comparison == .staged || comparison == .unstaged {
+            Divider()
+            StageFilesButton(paths: [path], staged: comparison == .unstaged, directory: directory, label: "File")
         }
         Divider()
         if allowsDiscard {

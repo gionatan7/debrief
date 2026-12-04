@@ -69,6 +69,8 @@ struct DebriefApp: App {
                     .keyboardShortcut("p", modifiers: [.command, .shift])
                 Button("Add Repository…") { store.addRepository() }
                     .keyboardShortcut("o")
+                Button("Open Pull Request…") { store.showingPullRequest = true }
+                    .keyboardShortcut("o", modifiers: [.command, .shift])
                 Button("Reload Repositories") { Task { await store.reloadRepositories() } }
                     .keyboardShortcut("r", modifiers: [.command, .shift])
             }
