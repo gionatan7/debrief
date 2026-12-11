@@ -82,7 +82,7 @@ extension GitService {
 
     private static func buildBatch(_ operation: String, requests: [String], in repository: Repository,
                                    maximumOutputSize: Int) async throws -> Data {
-        let output = try await CommandRunner.run("/usr/bin/git", ["--no-optional-locks", "--literal-pathspecs", "-C",
+        let output = try await CommandRunner.run(GitService.resolvedExecutable, ["--no-optional-locks", "--literal-pathspecs", "-C",
             repository.directory, "cat-file", operation, "-Z"],
             input: Data((requests.joined(separator: "\0") + "\0").utf8), maximumOutputSize: maximumOutputSize)
         guard output.status == 0, !output.truncated else {

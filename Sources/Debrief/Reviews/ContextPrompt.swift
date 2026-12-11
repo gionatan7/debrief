@@ -56,7 +56,7 @@ struct ContextPrompt {
         let before = folder.appendingPathComponent("before"), after = folder.appendingPathComponent("after")
         try Data(document.original.utf8).write(to: before)
         try Data(document.modified.utf8).write(to: after)
-        let output = try await CommandRunner.run("/usr/bin/git", ["diff", "--no-index", "--no-ext-diff", "--no-textconv", "--text", "--unified=3", "--", before.path, after.path])
+        let output = try await CommandRunner.run(GitService.resolvedExecutable, ["diff", "--no-index", "--no-ext-diff", "--no-textconv", "--text", "--unified=3", "--", before.path, after.path])
         guard output.status == 0 || output.status == 1 else { throw ControlError("Couldn't prepare diff context.") }
         // Discard Git's temporary absolute-path headers; only relative filenames enter the prompt.
         guard let start = output.text.range(of: "(?m)^@@ ", options: .regularExpression) else { return "No text hunks.\n" }

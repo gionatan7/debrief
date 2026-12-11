@@ -1,5 +1,28 @@
 // Value types shared by repository discovery, Git, and the native UI.
 import Foundation
+import Darwin
+
+struct FileMetadataStamp: Equatable, Hashable, Sendable {
+    let device: Int32
+    let inode: UInt64
+    let size: Int64
+    let modifiedSec: Int
+    let modifiedNsec: Int
+    let changedSec: Int
+    let changedNsec: Int
+
+    init?(_ path: String) {
+        var info = stat()
+        guard lstat(path, &info) == 0 else { return nil }
+        device = info.st_dev
+        inode = info.st_ino
+        size = info.st_size
+        modifiedSec = info.st_mtimespec.tv_sec
+        modifiedNsec = info.st_mtimespec.tv_nsec
+        changedSec = info.st_ctimespec.tv_sec
+        changedNsec = info.st_ctimespec.tv_nsec
+    }
+}
 
 struct WorkspaceProject: Codable, Hashable, Identifiable, Sendable {
     let id: String
@@ -38,6 +61,8 @@ struct Repository: Equatable, Identifiable, Sendable {
     var name: String
     let directory: String
     var gitDirectory: String = ""
+    var gitCommonDirectory: String = ""
+    var indexStamp: FileMetadataStamp? = nil
     var branch = ""
     var head: String?
     var upstream: String?

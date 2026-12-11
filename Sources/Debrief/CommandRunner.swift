@@ -36,6 +36,14 @@ private final class ErrorCapture: @unchecked Sendable {
 }
 
 private final class CommandExecution: @unchecked Sendable {
+    private static let baseEnvironment: [String: String] = {
+        var environment = ProcessInfo.processInfo.environment
+        environment["LC_ALL"] = "C"
+        environment["GIT_TERMINAL_PROMPT"] = "0"
+        environment["GIT_OPTIONAL_LOCKS"] = "0"
+        return environment
+    }()
+
     private let process = Process()
     private let lock = NSLock()
     private var cancelled = false
@@ -48,11 +56,7 @@ private final class CommandExecution: @unchecked Sendable {
         process.executableURL = URL(fileURLWithPath: executable)
         process.arguments = arguments
         if let directory { process.currentDirectoryURL = URL(fileURLWithPath: directory) }
-        var environment = ProcessInfo.processInfo.environment
-        environment["LC_ALL"] = "C"
-        environment["GIT_TERMINAL_PROMPT"] = "0"
-        environment["GIT_OPTIONAL_LOCKS"] = "0"
-        process.environment = environment
+        process.environment = Self.baseEnvironment
         process.standardInput = FileHandle.nullDevice
     }
 

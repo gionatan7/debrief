@@ -96,7 +96,7 @@ enum ReviewReplay {
             let after = temporary.appendingPathComponent("after")
             try Data(change.before.utf8).write(to: before)
             try Data(change.after.utf8).write(to: after)
-            let result = try await CommandRunner.run("/usr/bin/git", ["diff", "--no-index", "--no-ext-diff", "--no-textconv", "--text", "--unified=3", "--", before.path, after.path])
+            let result = try await CommandRunner.run(GitService.resolvedExecutable, ["diff", "--no-index", "--no-ext-diff", "--no-textconv", "--text", "--unified=3", "--", before.path, after.path])
             guard result.status == 0 || result.status == 1 else { throw ControlError("Couldn't construct the proposed patch.") }
             patches += "diff --git \(quoted("a/" + old)) \(quoted("b/" + file.path))\n"
             if file.oldMode == nil { patches += "new file mode \(file.newMode ?? "100644")\n" }
@@ -131,9 +131,9 @@ enum ReviewReplay {
         for replay in replays {
             let patch = try await patch(replay)
             if patch.isEmpty { continue }
-            let check = try await CommandRunner.run("/usr/bin/git", ["-C", temporary.path, "apply", "--check", "--whitespace=nowarn", "-"], input: Data(patch.utf8))
+            let check = try await CommandRunner.run(GitService.resolvedExecutable, ["-C", temporary.path, "apply", "--check", "--whitespace=nowarn", "-"], input: Data(patch.utf8))
             guard check.status == 0 else { throw ControlError("Proposal \(replay.proposal.id) does not apply cleanly: " + String(decoding: check.error, as: UTF8.self)) }
-            let apply = try await CommandRunner.run("/usr/bin/git", ["-C", temporary.path, "apply", "--whitespace=nowarn", "-"], input: Data(patch.utf8))
+            let apply = try await CommandRunner.run(GitService.resolvedExecutable, ["-C", temporary.path, "apply", "--whitespace=nowarn", "-"], input: Data(patch.utf8))
             guard apply.status == 0 else { throw ControlError("Couldn't replay proposal \(replay.proposal.id).") }
         }
     }
