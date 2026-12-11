@@ -75,7 +75,7 @@ struct DiffWebView: NSViewRepresentable {
         weak var webView: WKWebView?
         var navigationRequest = 0
         private var ready = false
-        private var payload = ""
+        private var pendingPayload: [String: Any]?
         private var lastDocument: DiffDocument?
         private var lastOptions: Options?
         private let onError: @MainActor (String) -> Void
@@ -140,30 +140,35 @@ struct DiffWebView: NSViewRepresentable {
             guard document != lastDocument || options != lastOptions else { return }
             lastDocument = document
             lastOptions = options
-            struct Payload: Encodable {
-                let path: String
-                let original: String
-                let modified: String
-                let unified: Bool
-                let wrap: Bool
-                let collapseUnchanged: Bool
-                let dark: Bool
-                let theme: String
-                let hints: [DiffHint]
-                let changeKind: DiffChangeKind
+            let hintDicts: [[String: Any]] = hints.map { hint in
+                var entry: [String: Any] = [
+                    "id": hint.id,
+                    "line": hint.line,
+                    "originalLine": hint.originalLine,
+                    "hasExplanation": hint.hasExplanation
+                ]
+                if let endLine = hint.endLine { entry["endLine"] = endLine }
+                return entry
             }
-            let value = Payload(path: document?.path ?? "", original: document?.original ?? "", modified: document?.modified ?? "", unified: unified, wrap: wrap, collapseUnchanged: collapseUnchanged, dark: dark, theme: theme.rawValue, hints: hints, changeKind: document?.changeKind ?? .modified)
-            do {
-                let encoded = String(decoding: try JSONEncoder().encode(value), as: UTF8.self)
-                guard encoded != payload else { return }
-                payload = encoded
-                render()
-            } catch { onError(error.localizedDescription) }
+            // Bridge native values directly to WebKit instead of JSON-encoding/parsing multi-MB source strings on @MainActor.
+            pendingPayload = [
+                "path": document?.path ?? "",
+                "original": document?.original ?? "",
+                "modified": document?.modified ?? "",
+                "unified": unified,
+                "wrap": wrap,
+                "collapseUnchanged": collapseUnchanged,
+                "dark": dark,
+                "theme": theme.rawValue,
+                "hints": hintDicts,
+                "changeKind": (document?.changeKind ?? .modified).rawValue
+            ]
+            render()
         }
 
         private func render() {
-            guard ready, !payload.isEmpty else { return }
-            webView?.callAsyncJavaScript("window.debrief.render(JSON.parse(payload)); if (line > 0) window.debrief.revealLine(line)", arguments: ["payload": payload, "line": focusLine ?? 0], in: nil, in: .page) { [weak self] result in
+            guard ready, let pendingPayload else { return }
+            webView?.callAsyncJavaScript("window.debrief.render(payload); if (line > 0) window.debrief.revealLine(line)", arguments: ["payload": pendingPayload, "line": focusLine ?? 0], in: nil, in: .page) { [weak self] result in
                 if case .failure(let error) = result { self?.onError(error.localizedDescription) }
             }
         }

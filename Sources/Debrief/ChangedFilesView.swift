@@ -23,6 +23,7 @@ struct ChangedFilesView: View {
     @Bindable var store: WorkspaceStore
     @Environment(\.reviewPalette) private var palette
     @State private var trees: [Comparison: [ChangeTreeNode]] = [:]
+    @State private var visibleTreeRows: [Comparison: [ChangeTreeNode.Row]] = [:]
     @State private var disclosure = FileBrowserDisclosureState()
     @State private var folderIDs: Set<ChangeTreeNode.ID> = []
     @State private var treeRepositoryID: String?
@@ -162,7 +163,8 @@ struct ChangedFilesView: View {
                     if store.fileTree {
                         ChangedFileTree(nodes: !disclosure.collapsedSections.contains(section.comparison) && treeRepositoryID == store.selectedRepositoryID ? trees[section.comparison] ?? [] : [],
                                         statistics: statistics[section.comparison] ?? [:], expandedFolders: $disclosure.expandedFolders,
-                                        repositoryDirectory: store.repository?.directory)
+                                        repositoryDirectory: store.repository?.directory,
+                                        precomputedRows: !disclosure.collapsedSections.contains(section.comparison) && treeRepositoryID == store.selectedRepositoryID ? visibleTreeRows[section.comparison] : [])
                     } else {
                         ForEach(disclosure.collapsedSections.contains(section.comparison) ? [] : section.changes) { change in
                             ChangedFileRow(change: change, statistics: statistics[change.comparison]?[change.file.path], repositoryDirectory: store.repository?.directory)
@@ -234,7 +236,10 @@ struct ChangedFilesView: View {
         .onChange(of: selection) { if store.fileTree { revealSelection() } }
         .onChange(of: store.selectedRepositoryID) {
             if store.fileTree { rebuildTrees(revealCurrentSelection: true) }
-            else { disclosure.resetFolders(); trees = [:]; folderIDs = []; treeRepositoryID = nil }
+            else { disclosure.resetFolders(); trees = [:]; visibleTreeRows = [:]; folderIDs = []; treeRepositoryID = nil }
+        }
+        .onChange(of: disclosure.expandedFolders) {
+            if store.fileTree { updateVisibleTreeRows() }
         }
         .onChange(of: store.changeSections, initial: true) {
             disclosure.observeStagedFiles(stagedPaths, repositoryID: store.selectedRepositoryID, reveal: store.fileTree)
@@ -276,6 +281,11 @@ struct ChangedFilesView: View {
         disclosure.observeStagedFiles(stagedPaths, repositoryID: store.selectedRepositoryID, reveal: true)
         if !store.filter.isEmpty { disclosure.expandedFolders.formUnion(directories) }
         else if revealCurrentSelection || changedRepository { revealSelection() }
+        updateVisibleTreeRows()
+    }
+
+    private func updateVisibleTreeRows() {
+        visibleTreeRows = trees.mapValues { ChangeTreeNode.visibleRows(in: $0, expanded: disclosure.expandedFolders) }
     }
 
     private func revealSelection() {
@@ -297,9 +307,11 @@ struct ChangedFileTree: View {
     var proposalID: String? = nil
     var repositoryDirectory: String? = nil
     var indentation: CGFloat = 0
+    var precomputedRows: [ChangeTreeNode.Row]? = nil
 
     var body: some View {
-        ForEach(ChangeTreeNode.visibleRows(in: nodes, expanded: expandedFolders).map {
+        let rows = precomputedRows ?? ChangeTreeNode.visibleRows(in: nodes, expanded: expandedFolders)
+        ForEach(rows.map {
             ScopedFileBrowserRow(item: $0, reviewID: reviewID, proposalID: proposalID)
         }) { scoped in
             let row = scoped.item
