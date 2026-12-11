@@ -34,7 +34,7 @@ python3 scripts/prepare-release.py v0.2.0
 
 The script builds from the corresponding-source archive, runs the Swift and web suites, checks the extracted app ZIP, and writes the app ZIP, source archive, checksums, and signed update feed to the tag's subdirectory in `build/release-candidate/`. Existing candidates are protected from overwrite. The release inventory under `scripts/release-sources.json` ties the shipped JavaScript packages to their upstream sources. Rebuild from the extracted source archive with `bash scripts/build.sh package`.
 
-Attach the verified files to the matching GitHub draft. Download the exact draft assets through a browser on a separate supported Apple silicon Mac, verify the checksums, and exercise first launch, Git browsing, CLI and skill installation, and capture and validation of a fictional review. Record the result before publishing the draft. Give any changed published build a new version and tag.
+Attach the verified files to the matching GitHub draft. Confirm the uploaded files match the verified local assets before publishing. Give any changed published build a new version and tag.
 
 ## CLI and agent skill
 
