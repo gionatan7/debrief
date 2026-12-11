@@ -26,7 +26,7 @@ extension ReviewLibrary {
         if record.previousReviewID == id { return record }
         let destination = root(record.id)
         var committed = false
-        defer { if !committed { try? FileManager.default.removeItem(at: destination); if cached?.id == record.id { cached = nil } } }
+        defer { if !committed { try? FileManager.default.removeItem(at: destination); evictCached(record.id) } }
         try requireActive(previous)
         guard try load(id).revision == expectedRevision,
               try list().first(where: { $0.groupID == previous.groupID })?.id == id else {
@@ -64,7 +64,7 @@ extension ReviewLibrary {
         let destination = root(nextID)
         try ControlPaths.preparePrivateDirectory(destination)
         var committed = false
-        defer { if !committed { try? FileManager.default.removeItem(at: destination); if cached?.id == nextID { cached = nil } } }
+        defer { if !committed { try? FileManager.default.removeItem(at: destination); evictCached(nextID) } }
         var files: [ReviewFile] = []
         for file in previous.files {
             let blocks = file.blocks.filter { selected.contains($0.id) }
