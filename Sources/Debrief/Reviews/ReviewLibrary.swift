@@ -7,6 +7,8 @@ import DebriefControl
 actor ReviewLibrary {
     let directory: URL
     var cached: ReviewRecord?
+    private var recordCache: [String: ReviewRecord] = [:]
+    private var recordCacheOrder: [String] = []
     var busy = Set<String>()
     var replayValidationCache: (key: String, sequence: String, states: [ProposalState], issues: [String])?
 
@@ -45,12 +47,35 @@ actor ReviewLibrary {
 
     func load(_ id: String) throws -> ReviewRecord {
         try identifier(id)
-        if cached?.id == id { return cached! }
+        if cached?.id == id, let cached { return cached }
+        if let entry = recordCache[id] {
+            cached = entry
+            recordCacheOrder.removeAll { $0 == id }
+            recordCacheOrder.append(id)
+            return entry
+        }
         let url = root(id).appendingPathComponent("review.json")
         guard FileManager.default.fileExists(atPath: url.path) else { throw ControlError("Review not found: \(id).") }
         let record = try JSONDecoder().decode(ReviewRecord.self, from: Data(contentsOf: url))
-        cached = record
+        rememberCached(record)
         return record
+    }
+
+    private func rememberCached(_ record: ReviewRecord) {
+        cached = record
+        recordCache[record.id] = record
+        recordCacheOrder.removeAll { $0 == record.id }
+        recordCacheOrder.append(record.id)
+        while recordCacheOrder.count > 8 {
+            let oldest = recordCacheOrder.removeFirst()
+            recordCache.removeValue(forKey: oldest)
+        }
+    }
+
+    func evictCached(_ id: String) {
+        if cached?.id == id { cached = nil }
+        recordCache.removeValue(forKey: id)
+        recordCacheOrder.removeAll { $0 == id }
     }
 
     func capture(repository: Repository, comparison: Comparison, baseline: String?, title: String,
@@ -354,16 +379,36 @@ actor ReviewLibrary {
         let paths = record.files.flatMap { [$0.path, $0.oldPath ?? $0.path] }
         let oldModes = try await modes(repository, paths: paths, revision: comparison.usesBase ? record.baseline : repository.head, index: comparison == .unstaged)
         let newModes = comparison == .staged || comparison == .branch ? try await modes(repository, paths: paths, revision: comparison == .branch ? repository.head : nil, index: comparison == .staged) : [:]
-        var verified = true
-        for file in record.files {
-            guard let currentFile = byPath[file.path], currentFile.originalPath == file.oldPath || comparison == .unstaged else { return "stale" }
-            let document = try await GitService.document(currentFile, in: repository, comparison: comparison, baseline: record.baseline, recordDigests: true)
-            let newMode = (comparison == .staged || comparison == .branch) ? newModes[file.path] : workingMode(record.repository + "/" + file.path, submodule: currentFile.isSubmodule)
-            if oldModes[file.oldPath ?? file.path] != file.oldMode || newMode != file.newMode { return "stale" }
-            if file.originalDigest == nil || file.modifiedDigest == nil { verified = false }
-            else if document.originalDigest != file.originalDigest || document.modifiedDigest != (file.sourceModifiedDigest ?? file.modifiedDigest) { return "stale" }
+        let repositoryPath = record.repository
+        let baseline = record.baseline
+        let fileStates: [String] = try await withThrowingTaskGroup(of: String.self) { group in
+            let maxConcurrency = 6
+            var nextIndex = 0
+            func enqueue() {
+                guard nextIndex < record.files.count else { return }
+                let file = record.files[nextIndex]
+                nextIndex += 1
+                group.addTask {
+                    guard let currentFile = byPath[file.path], currentFile.originalPath == file.oldPath || comparison == .unstaged else { return "stale" }
+                    let document = try await GitService.document(currentFile, in: repository, comparison: comparison, baseline: baseline, recordDigests: true)
+                    let newMode = (comparison == .staged || comparison == .branch) ? newModes[file.path] : Self.workingMode(repositoryPath + "/" + file.path, submodule: currentFile.isSubmodule)
+                    if oldModes[file.oldPath ?? file.path] != file.oldMode || newMode != file.newMode { return "stale" }
+                    if file.originalDigest == nil || file.modifiedDigest == nil { return "unverified" }
+                    if document.originalDigest != file.originalDigest || document.modifiedDigest != (file.sourceModifiedDigest ?? file.modifiedDigest) { return "stale" }
+                    return "matches"
+                }
+            }
+            for _ in 0..<min(maxConcurrency, record.files.count) { enqueue() }
+            var states: [String] = []
+            for try await state in group {
+                if state == "stale" { group.cancelAll(); return ["stale"] }
+                states.append(state)
+                enqueue()
+            }
+            return states
         }
-        return verified ? "matches" : "unverified"
+        if fileStates.contains("stale") { return "stale" }
+        return fileStates.contains("unverified") ? "unverified" : "matches"
     }
 
     func exportPatch(_ id: String, proposalID: String) async throws -> String {
@@ -423,7 +468,7 @@ actor ReviewLibrary {
     func persist(_ record: ReviewRecord) throws {
         let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]
         try write(encoder.encode(record), to: root(record.id).appendingPathComponent("review.json"))
-        cached = record
+        rememberCached(record)
         // review.json is the commit point. The small listing index is a rebuildable cache.
         let summary = root(record.id).appendingPathComponent("summary.json")
         do { try write(encoder.encode(ReviewSummary(record)), to: summary) }
@@ -435,12 +480,15 @@ actor ReviewLibrary {
         guard FileManager.default.createFile(atPath: temporary.path, contents: data, attributes: [.posixPermissions: 0o600]),
               rename(temporary.path, destination.path) == 0 else { throw ControlError("Couldn't save review data atomically.") }
     }
-    private func workingMode(_ path: String, submodule: Bool) -> String? {
+    private static func workingMode(_ path: String, submodule: Bool) -> String? {
         guard let attributes = try? FileManager.default.attributesOfItem(atPath: path) else { return nil }
         if submodule { return "160000" }
         if attributes[.type] as? FileAttributeType == .typeSymbolicLink { return "120000" }
         guard attributes[.type] as? FileAttributeType == .typeRegular else { return nil }
         return ((attributes[.posixPermissions] as? NSNumber)?.intValue ?? 0) & 0o111 == 0 ? "100644" : "100755"
+    }
+    private func workingMode(_ path: String, submodule: Bool) -> String? {
+        Self.workingMode(path, submodule: submodule)
     }
     private func modes(_ repository: Repository, paths: [String], revision: String?, index: Bool) async throws -> [String: String] {
         if revision == nil && !index { return [:] }
@@ -456,7 +504,7 @@ actor ReviewLibrary {
         return result
     }
     func blocks(fileID: String, document: DiffDocument, folder: URL) async throws -> [ReviewBlock] {
-        let result = try await CommandRunner.run("/usr/bin/git", ["diff", "--no-index", "--no-ext-diff", "--no-textconv", "--text", "--unified=0", "--", folder.appendingPathComponent("before.txt").path, folder.appendingPathComponent("after.txt").path])
+        let result = try await CommandRunner.run(GitService.resolvedExecutable, ["diff", "--no-index", "--no-ext-diff", "--no-textconv", "--text", "--unified=0", "--", folder.appendingPathComponent("before.txt").path, folder.appendingPathComponent("after.txt").path])
         guard result.status == 0 || result.status == 1 else { throw ControlError("Couldn't identify changed blocks.") }
         let regex = try NSRegularExpression(pattern: "(?m)^@@ -(\\d+)(?:,(\\d+))? \\+(\\d+)(?:,(\\d+))? @@")
         let text = result.text as NSString

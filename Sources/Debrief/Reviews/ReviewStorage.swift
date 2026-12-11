@@ -127,7 +127,7 @@ extension ReviewLibrary {
             do {
                 // Removing the authoritative ID first prevents a partial deletion from resurfacing as a review.
                 try FileManager.default.moveItem(at: root(removal.id), to: target)
-                if cached?.id == removal.id { cached = nil }
+                evictCached(removal.id)
                 report.removedReviewIDs.append(removal.id)
                 try FileManager.default.removeItem(at: target)
                 report.removedBytes += removal.bytes
