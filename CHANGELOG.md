@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.2.0
+
+- Stage and unstage selected files, commit with a summary and body, and undo the latest commit when Debrief can verify it was not published.
+- Switch local branches and fetch, pull, or push from the toolbar.
+- Browse open pull requests and their changed files for public GitHub repositories.
+- Keep comparison, branch, and sync controls in consistent positions as the view changes.
+- Reuse Git reads, rendered diffs, and review data to reduce repeated work when refreshing or switching worktrees.
+- Check for signed app updates through Sparkle.
+
 ## 0.1.0
 
 - Inspect staged and unstaged Git changes and compare against commits or branches.
