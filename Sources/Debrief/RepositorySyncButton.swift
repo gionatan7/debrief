@@ -5,6 +5,26 @@ struct RepositorySyncButton: View {
     @Environment(\.reviewPalette) private var palette
     @State private var blockedReason: String?
 
+    private struct SyncTrigger: Equatable {
+        let id: String
+        let branch: String
+        let head: String?
+        let upstream: String?
+        let ahead: Int
+        let behind: Int
+        let isDetached: Bool
+        let hasChanges: Bool
+        let hasConflicts: Bool
+    }
+
+    private var syncTrigger: SyncTrigger? {
+        store.repository.map {
+            SyncTrigger(id: $0.id, branch: $0.branch, head: $0.head, upstream: $0.upstream,
+                        ahead: $0.ahead, behind: $0.behind, isDetached: $0.isDetached,
+                        hasChanges: !$0.changes.isEmpty, hasConflicts: $0.changes.contains(where: \.isConflicted))
+        }
+    }
+
     private var state: RepositorySyncState? {
         store.repositorySyncState.flatMap { $0.repositoryID == store.selectedRepositoryID ? $0 : nil }
     }
@@ -62,7 +82,7 @@ struct RepositorySyncButton: View {
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Repository sync")
         .disabled(store.repository == nil || store.pendingRepositoryID != nil || store.isLoadingRepositories || store.syncingRepositoryID != nil || store.fileActionInProgress)
-        .task(id: store.repository) { await store.loadRepositorySyncState() }
+        .task(id: syncTrigger) { await store.loadRepositorySyncState() }
         .alert(blockedReason == nil ? "Git operation failed" : "Cannot sync this branch", isPresented: Binding(
             get: { blockedReason != nil || store.repositorySyncError != nil },
             set: { if !$0 { blockedReason = nil; store.repositorySyncError = nil } }

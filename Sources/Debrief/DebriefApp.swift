@@ -8,6 +8,8 @@ import DebriefControl
     let updates = AppUpdates()
     private let control: AppControl
 
+    private var windowFocusObserver: NSObjectProtocol?
+
     override init() {
         let modified = Bundle.main.executableURL.flatMap { try? $0.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate }
         DiagnosticLog.shared.beginSession(fields: ["version": Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "unknown",
@@ -16,11 +18,18 @@ import DebriefControl
         self.store = store
         control = AppControl(store: store)
         super.init()
+        windowFocusObserver = NotificationCenter.default.addObserver(forName: NSWindow.didBecomeKeyNotification, object: nil, queue: .main) { [weak store] _ in
+            Task { @MainActor [weak store] in store?.handleApplicationDidBecomeActive() }
+        }
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         updates.start()
         DiagnosticLog.shared.event("app.ready")
+    }
+
+    func applicationDidBecomeActive(_ notification: Notification) {
+        store.handleApplicationDidBecomeActive()
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {

@@ -97,7 +97,7 @@ struct RepositoryBrowser: View {
             }
             .listStyle(.sidebar).scrollContentBackground(.hidden).scrollIndicators(.visible)
             .overlay {
-                if store.isLoadingProjects { ProgressView().controlSize(.small) }
+                if store.isLoadingProjects && store.repositoryCatalog.isEmpty { ProgressView().controlSize(.small) }
                 else if store.repositoryCatalog.isEmpty { Text("Add a repository").foregroundStyle(.secondary) }
             }
         }

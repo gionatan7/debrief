@@ -170,4 +170,62 @@ import DebriefControl
         #expect(throws: (any Error).self) { try CLIArguments.parse(["repositories", "list", "--project", "old"]) }
         #expect(try CLIArguments.parse(["navigate", "repositories"]).operation == "navigate.repositories")
     }
+
+    @Test func linkedWorktreeWatcherFocusRefreshAndSnapshotRevalidationStayFresh() async throws {
+        let fixture = try await Fixture()
+        try fixture.write("a.ts", "export const a = 1;\n")
+        try fixture.write("b.ts", "export const b = 1;\n")
+        try await fixture.commit()
+        let feature = fixture.root.appendingPathComponent("feature")
+        try await fixture.git(["worktree", "add", "-b", "feature", feature.path])
+        try Data("export const a = 2;\n".utf8).write(to: feature.appendingPathComponent("a.ts"))
+        try Data("export const b = 2;\n".utf8).write(to: feature.appendingPathComponent("b.ts"))
+
+        let store = WorkspaceStore(dataDirectory: fixture.root.appendingPathComponent("Data"))
+        try await store.openPath(fixture.workspace.path)
+        store.ready = true
+        store.buildMode = true
+        let initialCounter = store.buildCounter
+
+        // Switch to linked worktree: BuildLineCounter must stay warm across worktree switches.
+        try await store.selectWorktree(feature.path)
+        #expect(store.selectedRepositoryID == feature.path)
+        #expect(store.buildCounter === initialCounter)
+        #expect(store.changeSections.first(where: { $0.comparison == .staged }) == nil)
+
+        // External `git add` in linked worktree is detected promptly via kqueue watcher.
+        try await fixture.git(["-C", feature.path, "add", "a.ts"])
+        for _ in 0..<100 {
+            if store.changeSections.first(where: { $0.comparison == .staged })?.changes.contains(where: { $0.file.path == "a.ts" }) == true { break }
+            try await Task.sleep(for: .milliseconds(15))
+        }
+        #expect(store.changeSections.first(where: { $0.comparison == .staged })?.changes.map(\.file.path) == ["a.ts"])
+
+        // App activation immediately picks up newly staged files without waiting for watcher debounce.
+        try await fixture.git(["-C", feature.path, "add", "b.ts"])
+        store.handleApplicationDidBecomeActive()
+        for _ in 0..<100 {
+            let staged = store.changeSections.first(where: { $0.comparison == .staged })?.changes.map(\.file.path) ?? []
+            if staged == ["a.ts", "b.ts"] { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(store.changeSections.first(where: { $0.comparison == .staged })?.changes.map(\.file.path) == ["a.ts", "b.ts"])
+
+        // External `git commit` in linked worktree updates HEAD via common git dir ref watcher.
+        let headBeforeCommit = store.repository?.head
+        try await fixture.git(["-C", feature.path, "commit", "-m", "Linked worktree commit"])
+        for _ in 0..<100 {
+            if store.repository?.head != headBeforeCommit && store.files.isEmpty { break }
+            try await Task.sleep(for: .milliseconds(15))
+        }
+        #expect(store.repository?.head != headBeforeCommit)
+        #expect(store.files.isEmpty)
+
+        // Switching away and back revalidates cached worktree snapshots against external edits.
+        try await store.selectWorktree(fixture.workspace.path)
+        try Data("export const a = 3;\n".utf8).write(to: feature.appendingPathComponent("a.ts"))
+        try await store.selectWorktree(feature.path)
+        #expect(store.files.map(\.path) == ["a.ts"])
+        #expect(store.document?.modified == "export const a = 3;\n")
+    }
 }

@@ -1,5 +1,6 @@
 // Main-actor selection state; Git and process work is performed asynchronously.
 import AppKit
+import Darwin
 import Observation
 import DebriefControl
 
@@ -13,6 +14,19 @@ final class WorkspaceStore {
     @ObservationIgnored var repositoryCatalogLoaded: Date?
     @ObservationIgnored var presentMainWindow: (() -> Void)?
     @ObservationIgnored private var projectLoadRequest = UUID()
+    @ObservationIgnored private var projectLoadTask: Task<Void, Never>?
+    @ObservationIgnored private var activeWorktreeDirectory: String?
+    @ObservationIgnored private var suppressSelectionClear = false
+    @ObservationIgnored private var lastFocusRefreshAt: ContinuousClock.Instant?
+    @ObservationIgnored private var lastActiveWorkingStamps: [String: SourceStamp] = [:]
+    @ObservationIgnored private var lastActiveIndexStamp: SourceStamp?
+    @ObservationIgnored private var pendingRefreshImmediate = false
+    @ObservationIgnored private var refreshTaskImmediate = false
+    @ObservationIgnored private var worktreeSnapshots: [String: WorktreeSnapshot] = [:]
+    @ObservationIgnored private var worktreeSnapshotOrder: [String] = []
+    private var cachedLiveLineStatistics: [Comparison: [String: LineChangeStats]] = [:]
+    @ObservationIgnored var syncRemoteCache: [String: (remote: String?, remoteBranch: String?)] = [:]
+    @ObservationIgnored var syncConfigurationStamps: [FileMetadataStamp?] = []
     var projectOrganization = ProjectOrganization()
     var projectActivityDates: [String: Date] = [:]
     var worktreeActivityDates: [String: Date] = [:]
@@ -46,9 +60,10 @@ final class WorkspaceStore {
     var selectedRepositoryID: String? {
         didSet {
             if oldValue != selectedRepositoryID {
-                clearSelection()
-                buildCounter = BuildLineCounter()
-                reviewBuildCounts = [:]
+                if !suppressSelectionClear {
+                    clearSelection()
+                    reviewBuildCounts = [:]
+                }
                 if activeReview?.repository != selectedRepositoryID {
                     clearReviewSelection()
                     isLoadingReview = reviewMode && currentRepositoryReview != nil
@@ -59,9 +74,13 @@ final class WorkspaceStore {
     var files: [ChangedFile] = [] {
         didSet { if oldValue != files { updateFileSections() } }
     }
-    var lineStatistics: [Comparison: [String: LineChangeStats]] = [:]
+    var lineStatistics: [Comparison: [String: LineChangeStats]] = [:] {
+        didSet { updateCachedLiveLineStatistics() }
+    }
     var markdownPreview = false
-    var buildLineStatistics: BuildFileCounts = [:]
+    var buildLineStatistics: BuildFileCounts = [:] {
+        didSet { updateCachedLiveLineStatistics() }
+    }
     var buildCountProgress: (completed: Int, total: Int)?
     var reviewBuildCounts: [String: ReviewBuildLineCounts] = [:]
     @ObservationIgnored var buildCounter = BuildLineCounter()
@@ -71,7 +90,7 @@ final class WorkspaceStore {
     @ObservationIgnored private var statisticsTask: Task<Void, Never>?
     var selectedChangeID: FileChange.ID? {
         didSet {
-            if oldValue != selectedChangeID {
+            if oldValue != selectedChangeID, !suppressSelectionClear {
                 document = nil
                 diffError = nil
             }
@@ -79,11 +98,15 @@ final class WorkspaceStore {
     }
     var document: DiffDocument?
     var comparison: Comparison = .combined {
-        didSet { if oldValue != comparison { clearSelection() } }
+        didSet {
+            guard oldValue != comparison else { return }
+            if !suppressSelectionClear { clearSelection() }
+            updateFileSections()
+        }
     }
     var baselineInput = "HEAD~1"
     var baselineReference = "HEAD~1" {
-        didSet { if oldValue != baselineReference { clearSelection() } }
+        didSet { if oldValue != baselineReference, !suppressSelectionClear { clearSelection() } }
     }
     var includeUncommitted = false
     var comparisonPreferences: [String: ComparisonPreference] = [:]
@@ -99,7 +122,7 @@ final class WorkspaceStore {
         didSet { if oldValue != excludeTestFilesFromLineCounts { savePreferences() } }
     }
     var buildMode = false {
-        didSet { if oldValue != buildMode { savePreferences(); scheduleBuildCounts() } }
+        didSet { if oldValue != buildMode { updateCachedLiveLineStatistics(); savePreferences(); scheduleBuildCounts() } }
     }
     var fileTree = false
     var unified = false
@@ -174,17 +197,22 @@ final class WorkspaceStore {
     @ObservationIgnored private var documentCacheOrder: [DiffCacheKey] = []
     @ObservationIgnored private var documentCacheBytes = 0
 
-    private struct SourceStamp: Hashable {
-        let modified: Date?
-        let size: UInt64
-        let inode: UInt64
+    private typealias SourceStamp = FileMetadataStamp
 
-        init?(_ path: String) {
-            guard let attributes = try? FileManager.default.attributesOfItem(atPath: path) else { return nil }
-            modified = attributes[.modificationDate] as? Date
-            size = (attributes[.size] as? NSNumber)?.uint64Value ?? 0
-            inode = (attributes[.systemFileNumber] as? NSNumber)?.uint64Value ?? 0
-        }
+    private struct WorktreeSnapshot {
+        let repositories: [Repository]
+        let selectedRepositoryID: String?
+        let files: [ChangedFile]
+        let lineStatistics: [Comparison: [String: LineChangeStats]]
+        let selectedChangeID: FileChange.ID?
+        let document: DiffDocument?
+        let comparison: Comparison
+        let baselineReference: String
+        let includeUncommitted: Bool
+        let resolvedBaseline: String?
+        let loadedComparisonPreference: String?
+        let workingStamps: [String: SourceStamp]
+        let indexStamp: SourceStamp?
     }
 
     private struct DiffCacheKey: Hashable {
@@ -219,7 +247,7 @@ final class WorkspaceStore {
         } else { initialDirectory = nil }
     }
 
-    deinit { maintenanceTask?.cancel(); statisticsTask?.cancel(); buildCountsTask?.cancel(); repositorySelectionTask?.cancel(); projectActivityTask?.cancel() }
+    deinit { maintenanceTask?.cancel(); statisticsTask?.cancel(); buildCountsTask?.cancel(); repositorySelectionTask?.cancel(); projectActivityTask?.cancel(); projectLoadTask?.cancel(); refreshTask?.cancel() }
 
     private func recordDiagnosticError(_ event: String, previous: String?, current: String?) {
         guard let current, current != previous else { return }
@@ -248,9 +276,6 @@ final class WorkspaceStore {
         buildLineStatisticsScope = nil
         buildCountProgress = nil
         buildCountsTask?.cancel(); buildCountsRequestKey = nil
-        documentCache.removeAll()
-        documentCacheOrder.removeAll()
-        documentCacheBytes = 0
         files = []
         selectedChangeID = nil
         document = nil
@@ -302,14 +327,15 @@ final class WorkspaceStore {
         return LineChangeStats(additions: reviewBlocks.reduce(0) { $0 + $1.newCount }, deletions: reviewBlocks.reduce(0) { $0 + $1.oldCount })
     }
     var liveLineStatistics: [Comparison: [String: LineChangeStats]] {
-        if buildMode {
-            return Dictionary(uniqueKeysWithValues: lineStatistics.map { comparison, raw in
-                (comparison, Dictionary(uniqueKeysWithValues: raw.map { path, stats in
-                    (path, stats.withBuildEstimate(buildLineStatistics[comparison]?[path]))
-                }))
-            })
-        }
-        return lineStatistics
+        buildMode ? cachedLiveLineStatistics : lineStatistics
+    }
+    private func updateCachedLiveLineStatistics() {
+        guard buildMode else { cachedLiveLineStatistics = [:]; return }
+        cachedLiveLineStatistics = Dictionary(uniqueKeysWithValues: lineStatistics.map { comparison, raw in
+            (comparison, Dictionary(uniqueKeysWithValues: raw.map { path, stats in
+                (path, stats.withBuildEstimate(buildLineStatistics[comparison]?[path]))
+            }))
+        })
     }
     var fileBrowserStatistics: [Comparison: [String: LineChangeStats]] {
         guard reviewMode else { return liveLineStatistics }
@@ -427,6 +453,9 @@ final class WorkspaceStore {
         manualProjects = manualProjects.map { $0.id == id ? updated : $0 }
         projects = manualProjects
         if old.directory != path {
+            worktreeSnapshots.removeAll()
+            worktreeSnapshotOrder.removeAll()
+            syncRemoteCache.removeAll()
             projectOrganization.assignments[path] = projectOrganization.assignments.removeValue(forKey: old.directory)
             projectOrganization.order = projectOrganization.order.map { $0 == old.directory ? path : $0 }
             projectActivityDates.removeValue(forKey: old.directory)
@@ -451,6 +480,8 @@ final class WorkspaceStore {
         projectOrganization.assignments.removeValue(forKey: removed.directory)
         projectOrganization.order.removeAll { $0 == removed.directory }
         projectActivityDates.removeValue(forKey: removed.directory)
+        worktreeSnapshots.removeValue(forKey: removed.directory)
+        worktreeSnapshotOrder.removeAll { $0 == removed.directory }
         invalidateProjectActivity()
         if selectedProjectID == id {
             selectedProjectID = nil
@@ -479,13 +510,29 @@ final class WorkspaceStore {
     func selectProject(_ id: String?, preserveReviewMode: Bool = false) async {
         let reviewing = preserveReviewMode && reviewMode
         if preserveReviewMode { reviewRequest += 1 }
+        projectLoadTask?.cancel()
         browsingProjects = false
         reviewMode = reviewing
         selectedProjectID = id
         preferredProjectDirectory = project?.directory
         savePreferences()
-        await openProject(); await loadFiles(); await loadDiff()
-        if reviewing, selectedProjectID == id { await reloadReviews(selectCurrent: true) }
+        let task = Task { [weak self] in
+            guard let self else { return }
+            let upToDate = await self.openProject()
+            guard !Task.isCancelled, self.selectedProjectID == id else { return }
+            if !upToDate {
+                await self.loadFiles()
+                guard !Task.isCancelled, self.selectedProjectID == id else { return }
+                await self.loadDiff()
+            } else if self.document == nil && self.selectedChangeID != nil {
+                await self.loadDiff()
+            }
+            if reviewing, !Task.isCancelled, self.selectedProjectID == id {
+                await self.reloadReviews(selectCurrent: true)
+            }
+        }
+        projectLoadTask = task
+        await task.value
     }
 
     func openPath(_ path: String) async throws {
@@ -546,28 +593,44 @@ final class WorkspaceStore {
                     self.repositorySelectionTask = nil
                     self.pendingRepositoryID = nil
                     self.isLoadingFiles = false
+                    if self.pendingRefresh {
+                        let immediate = self.pendingRefreshImmediate
+                        self.pendingRefresh = false
+                        self.pendingRefreshImmediate = false
+                        self.scheduleRefresh(immediate: immediate)
+                    }
                 }
             }
             do {
+                let workingStamps = Self.workingStamps(for: target)
+                let indexStamp = Self.indexStamp(for: target)
                 let baseline = try await GitService.comparisonBase(scope, reference: reference, in: target)
                 let loaded = try await GitService.files(in: target, comparison: scope, baseline: baseline, includeUncommitted: include)
                 let sections = ChangeSection.sections(for: loaded, comparison: scope)
                 let selected = sections.flatMap(\.changes).first { query.isEmpty || $0.file.path.localizedStandardContains(query) }
+                async let statsTask = Self.loadAllLineStatistics(in: target, sections: sections, baseline: baseline, includeUncommitted: include)
                 var preview: DiffDocument?
                 var previewError: String?
                 if let selected {
-                    do { preview = try await GitService.document(selected.file, in: target, comparison: selected.comparison, baseline: baseline, includeUncommitted: include) }
-                    catch is CancellationError { return }
-                    catch { previewError = error.localizedDescription }
+                    preview = self?.cachedDocument(for: selected, in: target, baseline: baseline, includeUncommitted: include)
+                    if preview == nil {
+                        do {
+                            let key = self?.diffCacheKey(for: selected, in: target, baseline: baseline, includeUncommitted: include)
+                            let loadedDoc = try await GitService.document(selected.file, in: target, comparison: selected.comparison, baseline: baseline, includeUncommitted: include)
+                            preview = loadedDoc
+                            if let self, let key, key == self.diffCacheKey(for: selected, in: target, baseline: baseline, includeUncommitted: include) {
+                                self.storeCachedDocument(loadedDoc, key: key)
+                            }
+                        } catch is CancellationError { return }
+                        catch { previewError = error.localizedDescription }
+                    }
                 }
-                var statistics: [Comparison: [String: LineChangeStats]] = [:]
-                for section in sections {
-                    try Task.checkCancellation()
-                    statistics[section.comparison] = try? await GitService.lineStatistics(in: target, comparison: section.comparison, baseline: baseline, files: section.changes.map(\.file), includeUncommitted: include)
-                }
+                let statistics = try await statsTask
                 try Task.checkCancellation()
                 guard let self, self.repositorySelectionRequest == request, self.selectedProjectID == projectID else { return }
                 // No suspension between identity, rows, labels, counts, and preview publication.
+                self.suppressSelectionClear = true
+                defer { self.suppressSelectionClear = false }
                 self.repositorySelectionTask = nil
                 self.selectedRepositoryID = id
                 self.comparison = scope
@@ -581,6 +644,15 @@ final class WorkspaceStore {
                 self.document = preview
                 self.diffError = previewError
                 self.lineStatistics = statistics
+                self.buildLineStatistics = [:]
+                self.buildLineStatisticsScope = nil
+                self.buildCountProgress = nil
+                self.buildCountsTask?.cancel()
+                self.buildCountsRequestKey = nil
+                self.fileError = nil
+                self.reviewBuildCounts = [:]
+                self.lastActiveWorkingStamps = workingStamps
+                self.lastActiveIndexStamp = indexStamp
                 self.scheduleBuildCounts()
             } catch is CancellationError { }
             catch {
@@ -703,8 +775,8 @@ final class WorkspaceStore {
                 }
                 selectedRepositoryID = record.repository
             }
+            record = try await reviewLibrary.load(id)
         }
-        record = try await reviewLibrary.load(id)
         guard request == reviewRequest, expectedRepositoryID == nil || (reviewMode && selectedRepositoryID == expectedRepositoryID) else { throw CancellationError() }
         var proposalID = proposalID
         var fileID = fileID
@@ -867,8 +939,143 @@ final class WorkspaceStore {
         await reloadReviews()
     }
 
-    /// Switches workspace, releasing its old watcher before discovering linked repositories.
-    func openProject() async {
+    private static func workingStamps(for repository: Repository) -> [String: SourceStamp] {
+        var stamps: [String: SourceStamp] = [:]
+        for file in repository.changes where file.worktreeStatus != "." {
+            if let stamp = SourceStamp(repository.directory + "/" + file.path) {
+                stamps[file.path] = stamp
+            }
+        }
+        return stamps
+    }
+
+    private static func indexStamp(for repository: Repository) -> SourceStamp? {
+        repository.gitDirectory.isEmpty ? nil : SourceStamp(repository.gitDirectory + "/index")
+    }
+
+    private func recordActiveStamps(for repository: Repository?) {
+        guard let repository else {
+            lastActiveWorkingStamps = [:]
+            lastActiveIndexStamp = nil
+            return
+        }
+        lastActiveWorkingStamps = Self.workingStamps(for: repository)
+        lastActiveIndexStamp = Self.indexStamp(for: repository)
+    }
+
+    private func saveCurrentWorktreeSnapshot() {
+        guard let directory = activeWorktreeDirectory, !repositories.isEmpty else { return }
+        guard !isLoadingRepositories, !isLoadingFiles, !isLoadingDiff, !refreshing,
+              pendingRepositoryID == nil, selectedChangeID == nil || document != nil else {
+            worktreeSnapshots.removeValue(forKey: directory)
+            worktreeSnapshotOrder.removeAll { $0 == directory }
+            return
+        }
+        let snapshot = WorktreeSnapshot(
+            repositories: repositories,
+            selectedRepositoryID: selectedRepositoryID,
+            files: files,
+            lineStatistics: lineStatistics,
+            selectedChangeID: selectedChangeID,
+            document: document,
+            comparison: comparison,
+            baselineReference: baselineReference,
+            includeUncommitted: includeUncommitted,
+            resolvedBaseline: resolvedBaseline,
+            loadedComparisonPreference: loadedComparisonPreference,
+            workingStamps: lastActiveWorkingStamps,
+            indexStamp: lastActiveIndexStamp
+        )
+        worktreeSnapshots[directory] = snapshot
+        worktreeSnapshotOrder.removeAll { $0 == directory }
+        worktreeSnapshotOrder.append(directory)
+        while worktreeSnapshotOrder.count > 10 {
+            let oldest = worktreeSnapshotOrder.removeFirst()
+            worktreeSnapshots.removeValue(forKey: oldest)
+        }
+    }
+
+    private func restoreWorktreeSnapshot(_ snapshot: WorktreeSnapshot) {
+        suppressSelectionClear = true
+        defer { suppressSelectionClear = false }
+        repositories = snapshot.repositories
+        selectedRepositoryID = snapshot.selectedRepositoryID
+        comparison = snapshot.comparison
+        baselineReference = snapshot.baselineReference
+        baselineInput = snapshot.baselineReference
+        includeUncommitted = snapshot.includeUncommitted
+        resolvedBaseline = snapshot.resolvedBaseline
+        loadedComparisonPreference = snapshot.loadedComparisonPreference
+        files = snapshot.files
+        selectedChangeID = snapshot.selectedChangeID
+        document = snapshot.document
+        lineStatistics = snapshot.lineStatistics
+        fileError = nil
+        diffError = nil
+        lastActiveWorkingStamps = snapshot.workingStamps
+        lastActiveIndexStamp = snapshot.indexStamp
+        scheduleBuildCounts()
+    }
+
+    private static func loadAllLineStatistics(in repository: Repository, sections: [ChangeSection], baseline: String?, includeUncommitted: Bool) async throws -> [Comparison: [String: LineChangeStats]] {
+        guard !sections.isEmpty else { return [:] }
+        if sections.count == 1, let section = sections.first {
+            let stats = try await GitService.lineStatistics(in: repository, comparison: section.comparison, baseline: baseline, files: section.changes.map(\.file), includeUncommitted: includeUncommitted)
+            return [section.comparison: stats]
+        }
+        return try await withThrowingTaskGroup(of: (Comparison, [String: LineChangeStats]).self) { group in
+            for section in sections {
+                let scope = section.comparison
+                let files = section.changes.map(\.file)
+                group.addTask {
+                    let stats = try await GitService.lineStatistics(in: repository, comparison: scope, baseline: baseline, files: files, includeUncommitted: includeUncommitted)
+                    return (scope, stats)
+                }
+            }
+            var result: [Comparison: [String: LineChangeStats]] = [:]
+            for try await (scope, stats) in group { result[scope] = stats }
+            return result
+        }
+    }
+
+    private func diffCacheKey(for change: FileChange, in repository: Repository, baseline: String?, includeUncommitted: Bool) -> DiffCacheKey {
+        let needsIndex = change.comparison == .staged || change.comparison == .unstaged
+        return DiffCacheKey(
+            repository: repository.directory,
+            change: change.id,
+            revision: change.comparison.usesBase ? (baseline ?? "") + "|" + (includeUncommitted ? "working" : repository.head ?? "") : repository.head,
+            index: needsIndex ? Self.indexStamp(for: repository) : nil,
+            working: change.comparison == .staged || (change.comparison.usesBase && !includeUncommitted) ? nil : SourceStamp(repository.directory + "/" + change.file.path)
+        )
+    }
+
+    private func cachedDocument(for change: FileChange, in repository: Repository, baseline: String?, includeUncommitted: Bool) -> DiffDocument? {
+        let key = diffCacheKey(for: change, in: repository, baseline: baseline, includeUncommitted: includeUncommitted)
+        guard let cached = documentCache[key] else { return nil }
+        documentCacheOrder.removeAll { $0 == key }
+        documentCacheOrder.append(key)
+        return cached.document
+    }
+
+    private func storeCachedDocument(_ loaded: DiffDocument, key cacheKey: DiffCacheKey) {
+        let bytes = loaded.original.utf8.count + loaded.modified.utf8.count + (loaded.images?.bytes ?? 0)
+        guard bytes <= 16 * 1024 * 1024 else { return }
+        documentCacheBytes -= documentCache.removeValue(forKey: cacheKey)?.bytes ?? 0
+        documentCacheOrder.removeAll { $0 == cacheKey }
+        documentCache[cacheKey] = (loaded, bytes)
+        documentCacheOrder.append(cacheKey)
+        documentCacheBytes += bytes
+        while documentCacheBytes > 16 * 1024 * 1024 || documentCacheOrder.count > 24 {
+            let oldest = documentCacheOrder.removeFirst()
+            documentCacheBytes -= documentCache.removeValue(forKey: oldest)?.bytes ?? 0
+        }
+    }
+
+    /// Switches workspace, restoring any cached worktree snapshot immediately before revalidating Git state.
+    /// Returns true when the restored snapshot already matches fresh Git status and needs no further reload.
+    @discardableResult
+    func openProject() async -> Bool {
+        saveCurrentWorktreeSnapshot()
         let request = UUID()
         projectLoadRequest = request
         repositorySelectionTask?.cancel()
@@ -877,105 +1084,306 @@ final class WorkspaceStore {
         pendingRepositoryID = nil
         watcher = nil
         refreshTask?.cancel()
-        repositories = []
-        files = []
-        selectedRepositoryID = nil
-        selectedChangeID = nil
-        document = nil
+        refreshTask = nil
+        refreshTaskImmediate = false
         filter = ""
-        guard let project else { isLoadingRepositories = false; return }
+        guard let project else {
+            activeWorktreeDirectory = nil
+            repositories = []
+            files = []
+            selectedRepositoryID = nil
+            selectedChangeID = nil
+            document = nil
+            isLoadingRepositories = false
+            return false
+        }
         let entry = repositoryCatalog.first { $0.registrationID == project.id }
         let remembered = entry.flatMap { selectedWorktrees[$0.id] }
         let requestedDirectory = entry?.worktrees.first(where: { $0.directory == remembered })?.directory ?? project.directory
-        isLoadingRepositories = true
+        let restoredSnapshot = worktreeSnapshots[requestedDirectory]
+        if let restoredSnapshot {
+            activeWorktreeDirectory = requestedDirectory
+            restoreWorktreeSnapshot(restoredSnapshot)
+            isLoadingRepositories = false
+        } else {
+            isLoadingRepositories = true
+        }
         defer { if projectLoadRequest == request { isLoadingRepositories = false } }
         do {
             let discovered = try await ProjectDiscovery.repositories(in: WorkspaceProject(id: requestedDirectory, name: entry?.name ?? project.name, directory: requestedDirectory))
-            let summaries = try await summaries(for: discovered)
-            try Task.checkCancellation()
-            guard selectedProjectID == project.id, projectLoadRequest == request else { return }
-            repositories = summaries
-            selectedRepositoryID = summaries.first(where: { $0.directory == requestedDirectory })?.id ?? summaries.first?.id
-            projectError = nil
-            watcher = RepositoryWatcher(repositories: summaries) { [weak self] in
-                Task { @MainActor [weak self] in self?.scheduleRefresh() }
+            let cachedByID = Dictionary(uniqueKeysWithValues: (restoredSnapshot?.repositories ?? []).map { ($0.id, $0) })
+            let seeded = discovered.map { repo -> Repository in
+                if let prior = cachedByID[repo.id], !prior.gitDirectory.isEmpty, !prior.gitCommonDirectory.isEmpty {
+                    var copy = repo
+                    copy.gitDirectory = prior.gitDirectory
+                    copy.gitCommonDirectory = prior.gitCommonDirectory
+                    copy.name = prior.name
+                    return copy
+                }
+                return repo
             }
-        } catch is CancellationError { return }
-        catch { if projectLoadRequest == request { projectError = error.localizedDescription } }
+            let summaries = try await summaries(for: seeded)
+            try Task.checkCancellation()
+            guard selectedProjectID == project.id, projectLoadRequest == request else { return false }
+            activeWorktreeDirectory = requestedDirectory
+            let targetRepoID = restoredSnapshot?.selectedRepositoryID.flatMap { savedID in
+                summaries.contains(where: { $0.id == savedID }) ? savedID : nil
+            } ?? summaries.first(where: { $0.directory == requestedDirectory })?.id ?? summaries.first?.id
+            let newActive = summaries.first { $0.id == targetRepoID }
+            let previousActive = restoredSnapshot?.repositories.first { $0.id == targetRepoID }
+            let snapshotMatches = restoredSnapshot != nil
+                && targetRepoID == selectedRepositoryID
+                && !comparison.usesBase
+                && newActive == previousActive
+                && newActive.map(Self.workingStamps(for:)) == restoredSnapshot?.workingStamps
+                && newActive.flatMap(Self.indexStamp(for:)) == restoredSnapshot?.indexStamp
+            repositories = summaries
+            if selectedRepositoryID != targetRepoID {
+                selectedRepositoryID = targetRepoID
+            }
+            recordActiveStamps(for: newActive)
+            projectError = nil
+            watcher = RepositoryWatcher(repositories: summaries) { [weak self] immediate in
+                Task { @MainActor [weak self] in self?.scheduleRefresh(immediate: immediate) }
+            }
+            return snapshotMatches
+        } catch is CancellationError { return false }
+        catch {
+            if projectLoadRequest == request {
+                if restoredSnapshot == nil {
+                    activeWorktreeDirectory = nil
+                    repositories = []
+                    files = []
+                    selectedRepositoryID = nil
+                    selectedChangeID = nil
+                    document = nil
+                }
+                projectError = error.localizedDescription
+            }
+            return false
+        }
     }
 
     private func summaries(for repositories: [Repository]) async throws -> [Repository] {
-        // Small batches avoid spawning a process for every repository at once.
-        var results: [Repository] = []
-        for start in stride(from: 0, to: repositories.count, by: 4) {
-            let batch = repositories[start..<min(start + 4, repositories.count)]
-            let summaries = try await withThrowingTaskGroup(of: Repository.self) { group in
-                for repository in batch {
-                    group.addTask {
-                        do { return try await GitService.status(repository) }
-                        catch is CancellationError { throw CancellationError() }
-                        catch {
-                            var failed = repository
-                            failed.error = error.localizedDescription
-                            return failed
-                        }
+        guard !repositories.isEmpty else { return [] }
+        if repositories.count == 1, let single = repositories.first {
+            do { return [try await GitService.status(single)] }
+            catch is CancellationError { throw CancellationError() }
+            catch {
+                var failed = single
+                failed.error = error.localizedDescription
+                return [failed]
+            }
+        }
+        // Sliding concurrency window avoids waiting on a slow repository in a fixed batch.
+        return try await withThrowingTaskGroup(of: (Int, Repository).self) { group in
+            let maxConcurrency = 6
+            var nextIndex = 0
+            func enqueue() {
+                guard nextIndex < repositories.count else { return }
+                let idx = nextIndex
+                let repository = repositories[idx]
+                nextIndex += 1
+                group.addTask {
+                    do { return (idx, try await GitService.status(repository)) }
+                    catch is CancellationError { throw CancellationError() }
+                    catch {
+                        var failed = repository
+                        failed.error = error.localizedDescription
+                        return (idx, failed)
                     }
                 }
-                var values: [Repository] = []
-                for try await value in group { values.append(value) }
-                return values
             }
-            let byID = Dictionary(uniqueKeysWithValues: summaries.map { ($0.id, $0) })
-            results += batch.compactMap { byID[$0.id] }
+            for _ in 0..<min(maxConcurrency, repositories.count) { enqueue() }
+            var indexed: [(Int, Repository)] = []
+            indexed.reserveCapacity(repositories.count)
+            for try await item in group {
+                indexed.append(item)
+                enqueue()
+            }
+            return indexed.sorted { $0.0 < $1.0 }.map(\.1)
         }
-        return results
     }
 
-    private func scheduleRefresh() {
-        // Debounce pending work; events arriving during a refresh queue one follow-up.
-        if refreshing { pendingRefresh = true; return }
+    func handleApplicationDidBecomeActive() {
+        guard ready, pendingRepositoryID == nil, !fileActionInProgress, syncingRepositoryID == nil else { return }
+        let now = ContinuousClock.now
+        if let last = lastFocusRefreshAt, last.duration(to: now) < .milliseconds(250) { return }
+        lastFocusRefreshAt = now
+        if browsingProjects {
+            if projectOrganization.sorting == "recent" {
+                Task { [weak self] in await self?.refreshProjectActivity() }
+            }
+            return
+        }
+        guard selectedRepositoryID != nil else { return }
         refreshTask?.cancel()
+        refreshTask = nil
+        refreshTaskImmediate = false
+        Task { [weak self] in await self?.refresh() }
+    }
+
+    private func scheduleRefresh(immediate: Bool = false) {
+        // Coalesce rapid events; Git metadata (index/refs) uses a much shorter window than working-tree edits.
+        if refreshing {
+            pendingRefresh = true
+            pendingRefreshImmediate = pendingRefreshImmediate || immediate
+            return
+        }
+        // Never downgrade a pending immediate Git-metadata refresh to a slower working-tree debounce.
+        if !immediate && refreshTask != nil && refreshTaskImmediate { return }
+        refreshTask?.cancel()
+        refreshTaskImmediate = immediate
+        let delay: Duration = immediate ? .milliseconds(35) : .milliseconds(120)
+        let activeGitDir = repository?.gitDirectory
         refreshTask = Task { [weak self] in
-            do { try await Task.sleep(for: .milliseconds(350)) }
+            do { try await Task.sleep(for: delay) }
             catch { return }
+            // If git is still writing index.lock, wait briefly so we observe the completed rename.
+            if let activeGitDir, !activeGitDir.isEmpty, Darwin.access(activeGitDir + "/index.lock", F_OK) == 0 {
+                do { try await Task.sleep(for: .milliseconds(50)) }
+                catch { return }
+            }
             guard let self else { return }
             self.refreshTask = nil
+            self.refreshTaskImmediate = false
             await self.refresh()
         }
     }
 
     func refresh(discoverRepositories: Bool = false) async {
         if browsingProjects, projectOrganization.sorting == "recent" { await refreshProjectActivity(force: true); return }
-        guard pendingRepositoryID == nil else { return }
+        if pendingRepositoryID != nil {
+            pendingRefresh = true
+            return
+        }
         if refreshing { pendingRefresh = true; return }
+        refreshTask?.cancel()
+        refreshTask = nil
+        refreshTaskImmediate = false
         refreshing = true
         defer {
             refreshing = false
-            if pendingRefresh { pendingRefresh = false; scheduleRefresh() }
+            if pendingRefresh {
+                let immediate = pendingRefreshImmediate
+                pendingRefresh = false
+                pendingRefreshImmediate = false
+                scheduleRefresh(immediate: immediate)
+            }
         }
+        if discoverRepositories { syncRemoteCache.removeAll() }
         let projectID = selectedProjectID
         let selectionRequest = repositorySelectionRequest
+        let previousActive = repository
+        let previousHeads = repositories.map(\.head)
+        let previousWatched = repositories.map { [$0.directory, $0.gitDirectory, $0.gitCommonDirectory, $0.branch] }
         do {
+            let summaries: [Repository]
+            if !discoverRepositories, repositories.count > 1, let previousActive,
+               let activeIndex = repositories.firstIndex(where: { $0.id == previousActive.id }) {
+                // Prioritize the active repository so slow nested repos never delay staged/unstaged updates.
+                let siblings = repositories.enumerated().filter { $0.offset != activeIndex }.map(\.element)
+                async let siblingSummariesTask = self.summaries(for: siblings)
+                let updatedActive: Repository
+                do { updatedActive = try await GitService.status(previousActive) }
+                catch is CancellationError { throw CancellationError() }
+                catch {
+                    var failed = previousActive
+                    failed.error = error.localizedDescription
+                    updatedActive = failed
+                }
+                try Task.checkCancellation()
+                guard projectID == selectedProjectID, selectionRequest == repositorySelectionRequest else { return }
+
+                let newWorkingStamps = Self.workingStamps(for: updatedActive)
+                let newIndexStamp = Self.indexStamp(for: updatedActive)
+                let activeUnchanged = !comparison.usesBase
+                    && updatedActive == previousActive
+                    && newWorkingStamps == lastActiveWorkingStamps
+                    && newIndexStamp == lastActiveIndexStamp
+                    && (!files.isEmpty || updatedActive.changes.isEmpty)
+
+                lastActiveWorkingStamps = newWorkingStamps
+                lastActiveIndexStamp = newIndexStamp
+
+                if !activeUnchanged {
+                    var immediateRepos = repositories
+                    immediateRepos[activeIndex] = updatedActive
+                    repositories = immediateRepos
+                    refreshVersion += 1
+                    await loadFiles(); await loadDiff()
+                    if reviewMode { await validateReview() }
+                }
+
+                let siblingSummaries = try await siblingSummariesTask
+                try Task.checkCancellation()
+                guard projectID == selectedProjectID, selectionRequest == repositorySelectionRequest else { return }
+                var merged = siblingSummaries
+                merged.insert(updatedActive, at: min(activeIndex, merged.count))
+                summaries = merged
+                let headsChanged = previousHeads != summaries.map(\.head)
+                let watchedChanged = previousWatched != summaries.map { [$0.directory, $0.gitDirectory, $0.gitCommonDirectory, $0.branch] }
+                if repositories != summaries { repositories = summaries }
+                if watchedChanged {
+                    watcher = RepositoryWatcher(repositories: summaries) { [weak self] immediate in
+                        Task { @MainActor [weak self] in self?.scheduleRefresh(immediate: immediate) }
+                    }
+                }
+                if headsChanged {
+                    invalidateProjectActivity()
+                    Task { [weak self] in await self?.refreshProjectActivity() }
+                }
+                if syncConfigurationStamps != repositorySyncConfigurationStamps {
+                    await loadRepositorySyncState()
+                }
+                return
+            }
+
             var discovered = repositories
             if discoverRepositories, let worktree = selectedCatalogWorktree {
                 discovered = try await ProjectDiscovery.repositories(in: WorkspaceProject(id: worktree.id, name: repositoryTitle, directory: worktree.directory))
             }
-            let summaries = try await summaries(for: discovered)
+            summaries = try await self.summaries(for: discovered)
             try Task.checkCancellation()
             guard projectID == selectedProjectID, selectionRequest == repositorySelectionRequest else { return }
-            let headsChanged = repositories.map(\.head) != summaries.map(\.head)
-            let watched = repositories.map { [$0.directory, $0.gitDirectory] }
+            let headsChanged = previousHeads != summaries.map(\.head)
+            let watchedChanged = previousWatched != summaries.map { [$0.directory, $0.gitDirectory, $0.gitCommonDirectory, $0.branch] }
+            let activeID = summaries.contains(where: { $0.id == selectedRepositoryID }) ? selectedRepositoryID : summaries.first?.id
+            let newActive = summaries.first { $0.id == activeID }
+            let newWorkingStamps = newActive.map(Self.workingStamps(for:)) ?? [:]
+            let newIndexStamp = newActive.flatMap(Self.indexStamp(for:))
+
             repositories = summaries
-            if !summaries.contains(where: { $0.id == selectedRepositoryID }) { selectedRepositoryID = summaries.first?.id }
-            if watched != summaries.map({ [$0.directory, $0.gitDirectory] }) {
-                watcher = RepositoryWatcher(repositories: summaries) { [weak self] in
-                    Task { @MainActor [weak self] in self?.scheduleRefresh() }
+            if selectedRepositoryID != activeID { selectedRepositoryID = activeID }
+            if watchedChanged {
+                watcher = RepositoryWatcher(repositories: summaries) { [weak self] immediate in
+                    Task { @MainActor [weak self] in self?.scheduleRefresh(immediate: immediate) }
                 }
             }
-            refreshVersion += 1
-            await loadFiles(); await loadDiff()
-            if reviewMode { await validateReview() }
-            if headsChanged { invalidateProjectActivity(); await refreshProjectActivity() }
+
+            let activeUnchanged = !discoverRepositories
+                && !comparison.usesBase
+                && activeID == previousActive?.id
+                && newActive == previousActive
+                && newWorkingStamps == lastActiveWorkingStamps
+                && newIndexStamp == lastActiveIndexStamp
+                && (!files.isEmpty || (newActive?.changes.isEmpty ?? true))
+
+            lastActiveWorkingStamps = newWorkingStamps
+            lastActiveIndexStamp = newIndexStamp
+
+            if !activeUnchanged {
+                refreshVersion += 1
+                await loadFiles(); await loadDiff()
+                if reviewMode { await validateReview() }
+            }
+            if headsChanged {
+                invalidateProjectActivity()
+                Task { [weak self] in await self?.refreshProjectActivity() }
+            }
+            if discoverRepositories || syncConfigurationStamps != repositorySyncConfigurationStamps {
+                await loadRepositorySyncState(force: discoverRepositories)
+            }
         } catch is CancellationError { }
         catch { projectError = error.localizedDescription }
     }
@@ -1004,11 +1412,8 @@ final class WorkspaceStore {
             let sections = changeSections
             statisticsTask = Task { [weak self] in
                 do {
-                    var statistics: [Comparison: [String: LineChangeStats]] = [:]
-                    for section in sections {
-                        statistics[section.comparison] = try await GitService.lineStatistics(in: repository, comparison: section.comparison, baseline: baseline, files: section.changes.map(\.file), includeUncommitted: include)
-                        try Task.checkCancellation()
-                    }
+                    let statistics = try await Self.loadAllLineStatistics(in: repository, sections: sections, baseline: baseline, includeUncommitted: include)
+                    try Task.checkCancellation()
                     guard let self, self.fileLoadRequest == loadRequest, self.fileListKey == request else { return }
                     // Keep the last counts visible during refresh, then replace every scope together.
                     if self.lineStatistics != statistics { self.lineStatistics = statistics }
@@ -1038,14 +1443,8 @@ final class WorkspaceStore {
             return
         }
         let request = diffKey
-        let cacheKey = DiffCacheKey(repository: repository.directory, change: change.id,
-                                   revision: change.comparison.usesBase ? (resolvedBaseline ?? "") + "|" + (includeUncommitted ? "working" : repository.head ?? "") : repository.head,
-                                   index: repository.gitDirectory.isEmpty ? nil : SourceStamp(repository.gitDirectory + "/index"),
-                                   working: change.comparison == .staged ? nil : SourceStamp(repository.directory + "/" + change.file.path))
-        if let cached = documentCache[cacheKey] {
-            documentCacheOrder.removeAll { $0 == cacheKey }
-            documentCacheOrder.append(cacheKey)
-            document = cached.document
+        if let cached = cachedDocument(for: change, in: repository, baseline: resolvedBaseline, includeUncommitted: includeUncommitted) {
+            document = cached
             isLoadingDiff = false
             diffError = nil
             return
@@ -1054,21 +1453,13 @@ final class WorkspaceStore {
         diffError = nil
         defer { if diffLoadRequest == loadRequest { isLoadingDiff = false } }
         do {
+            let key = diffCacheKey(for: change, in: repository, baseline: resolvedBaseline, includeUncommitted: includeUncommitted)
             let loaded = try await GitService.document(change.file, in: repository, comparison: change.comparison, baseline: resolvedBaseline, includeUncommitted: includeUncommitted)
             try Task.checkCancellation()
             guard diffLoadRequest == loadRequest, request == diffKey else { return }
             if loaded != document { document = loaded }
-            let bytes = loaded.original.utf8.count + loaded.modified.utf8.count + (loaded.images?.bytes ?? 0)
-            if bytes <= 8 * 1024 * 1024 {
-                documentCacheBytes -= documentCache.removeValue(forKey: cacheKey)?.bytes ?? 0
-                documentCacheOrder.removeAll { $0 == cacheKey }
-                documentCache[cacheKey] = (loaded, bytes)
-                documentCacheOrder.append(cacheKey)
-                documentCacheBytes += bytes
-                while documentCacheBytes > 8 * 1024 * 1024 || documentCacheOrder.count > 12 {
-                    let oldest = documentCacheOrder.removeFirst()
-                    documentCacheBytes -= documentCache.removeValue(forKey: oldest)?.bytes ?? 0
-                }
+            if key == diffCacheKey(for: change, in: repository, baseline: resolvedBaseline, includeUncommitted: includeUncommitted) {
+                storeCachedDocument(loaded, key: key)
             }
         } catch is CancellationError { return }
         catch {

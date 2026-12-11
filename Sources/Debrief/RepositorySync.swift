@@ -106,13 +106,37 @@ extension GitService {
 }
 
 extension WorkspaceStore {
-    func loadRepositorySyncState() async {
+    var repositorySyncConfigurationStamps: [FileMetadataStamp?] {
+        guard let repository else { return [] }
+        return [FileMetadataStamp(repository.gitCommonDirectory + "/config"),
+                FileMetadataStamp(repository.gitDirectory + "/config.worktree")]
+    }
+
+    func loadRepositorySyncState(force: Bool = false) async {
         let request = UUID()
         repositorySyncRequest = request
         guard let repository else { repositorySyncState = nil; repositorySyncStatusError = nil; return }
+        let configuration = repositorySyncConfigurationStamps
+        if configuration != syncConfigurationStamps {
+            syncRemoteCache.removeAll()
+            syncConfigurationStamps = configuration
+        }
+        let cacheKey = "\(repository.id)\0\(repository.branch)\0\(repository.upstream ?? "")"
+        if !force, let cached = syncRemoteCache[cacheKey] {
+            repositorySyncState = RepositorySyncState(
+                repositoryID: repository.id, branch: repository.branch, head: repository.head,
+                remote: cached.remote, remoteBranch: cached.remoteBranch,
+                ahead: repository.ahead, behind: repository.behind,
+                isDetached: repository.isDetached, hasChanges: !repository.changes.isEmpty,
+                hasConflicts: repository.changes.contains(where: \.isConflicted)
+            )
+            repositorySyncStatusError = nil
+            return
+        }
         do {
             let state = try await GitService.syncState(in: repository)
             guard repositorySyncRequest == request, selectedRepositoryID == repository.id else { return }
+            syncRemoteCache[cacheKey] = (state.remote, state.remoteBranch)
             repositorySyncState = state
             repositorySyncStatusError = nil
         } catch is CancellationError { }
@@ -132,6 +156,7 @@ extension WorkspaceStore {
         syncAction = action
         defer { syncingRepositoryID = nil; syncAction = nil }
         do {
+            syncRemoteCache.removeAll()
             let state: RepositorySyncState
             if let expected { state = expected }
             else { state = try await GitService.syncState(in: GitService.status(repository)) }
@@ -144,7 +169,7 @@ extension WorkspaceStore {
         } catch {
             if selectedRepositoryID == repository.id {
                 await refresh()
-                await loadRepositorySyncState()
+                await loadRepositorySyncState(force: true)
                 if action == .pull, selectedRepositoryID == repository.id, repositorySyncState?.hasConflicts == true, !browsingProjects {
                     await selectComparison(.combined)
                 }

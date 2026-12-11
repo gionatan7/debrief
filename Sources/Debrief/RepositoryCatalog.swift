@@ -57,16 +57,24 @@ extension GitParsing {
 
 extension GitService {
     static func catalogEntry(at directory: String) async throws -> RepositoryCatalogEntry {
-        let metadata = try await checked(directory, ["rev-parse", "--path-format=absolute", "--absolute-git-dir", "--git-common-dir"])
-        let paths = String(decoding: metadata, as: UTF8.self).trimmingCharacters(in: .newlines).split(separator: "\n", maxSplits: 1).map(String.init)
-        guard paths.count == 2 else { throw ControlError("Git repository metadata is unavailable.") }
-        let common = URL(fileURLWithPath: paths[1]).resolvingSymlinksInPath()
+        let gitPath: String
+        let common: URL
+        if let fast = fastGitPaths(for: directory) {
+            gitPath = fast.gitDirectory
+            common = URL(fileURLWithPath: fast.commonDirectory)
+        } else {
+            let metadata = try await checked(directory, ["rev-parse", "--path-format=absolute", "--absolute-git-dir", "--git-common-dir"])
+            let paths = String(decoding: metadata, as: UTF8.self).trimmingCharacters(in: .newlines).split(separator: "\n", maxSplits: 1).map(String.init)
+            guard paths.count == 2 else { throw ControlError("Git repository metadata is unavailable.") }
+            gitPath = URL(fileURLWithPath: paths[0]).resolvingSymlinksInPath().path
+            common = URL(fileURLWithPath: paths[1]).resolvingSymlinksInPath()
+        }
         let listing = try await checked(directory, ["worktree", "list", "--porcelain", "-z"])
         var listed = GitParsing.worktrees(listing)
         // Git can report the metadata directory as the main checkout when --separate-git-dir is used.
         if let first = listed.first, !first.isBare, first.directory == common.path {
             var actualMain: String?
-            if paths[0] == paths[1] { actualMain = try await root(at: directory) }
+            if gitPath == common.path { actualMain = try await root(at: directory) }
             else {
                 let setting = try await command(directory, ["--git-dir=" + common.path, "config", "--worktree", "--get", "core.worktree"])
                 if setting.status == 0 {
@@ -125,30 +133,73 @@ extension WorkspaceStore {
         let task = Task { [weak self] in
             guard let self else { return }
             defer { self.repositoryCatalogTask = nil; self.isLoadingProjects = false }
+            let selectedMap = self.selectedWorktrees
+            // Inspect registered repositories concurrently with bounded fan-out, then merge in source order.
+            struct SourceOutcome: Sendable {
+                let index: Int
+                let source: WorkspaceProject
+                let entries: [RepositoryCatalogEntry]
+                let failed: Bool
+            }
+            var outcomes: [SourceOutcome] = []
+            outcomes.reserveCapacity(sources.count)
+            await withTaskGroup(of: SourceOutcome?.self) { group in
+                let maxConcurrency = 6
+                var nextIndex = 0
+                func enqueue() {
+                    guard nextIndex < sources.count else { return }
+                    let idx = nextIndex
+                    let source = sources[idx]
+                    nextIndex += 1
+                    group.addTask {
+                        guard !Task.isCancelled else { return nil }
+                        do {
+                            let candidates: [Repository]
+                            if let common = source.commonDirectory {
+                                let path = FileManager.default.fileExists(atPath: source.directory) ? source.directory : selectedMap[common] ?? source.directory
+                                candidates = [Repository(name: source.name, directory: path)]
+                            } else {
+                                candidates = try await ProjectDiscovery.repositories(in: source)
+                            }
+                            var found: [RepositoryCatalogEntry] = []
+                            var localSeen = Set<String>()
+                            for candidate in candidates {
+                                guard !Task.isCancelled else { return nil }
+                                if localSeen.insert(candidate.directory).inserted {
+                                    let entry = try await GitService.catalogEntry(at: candidate.directory)
+                                    found.append(entry)
+                                    for tree in entry.worktrees { localSeen.insert(tree.directory) }
+                                }
+                            }
+                            return SourceOutcome(index: idx, source: source, entries: found, failed: false)
+                        } catch is CancellationError { return nil }
+                        catch { return SourceOutcome(index: idx, source: source, entries: [], failed: true) }
+                    }
+                }
+                for _ in 0..<min(maxConcurrency, sources.count) { enqueue() }
+                for await outcome in group {
+                    if let outcome { outcomes.append(outcome) }
+                    if !Task.isCancelled { enqueue() }
+                }
+            }
+            guard !Task.isCancelled else { return }
+            outcomes.sort { $0.index < $1.index }
             var entries: [RepositoryCatalogEntry] = []
             var origins: [String: [WorkspaceProject]] = [:]
-            var seenDirectories = Set<String>()
+            var entryIndexByID: [String: Int] = [:]
             var failed: [WorkspaceProject] = []
-            for source in sources {
-                guard !Task.isCancelled else { return }
-                do {
-                    let candidates: [Repository]
-                    if let common = source.commonDirectory {
-                        let path = FileManager.default.fileExists(atPath: source.directory) ? source.directory : self.selectedWorktrees[common] ?? source.directory
-                        candidates = [Repository(name: source.name, directory: path)]
-                    } else { candidates = try await ProjectDiscovery.repositories(in: source) }
-                    for candidate in candidates {
-                        if seenDirectories.insert(candidate.directory).inserted {
-                            let entry = try await GitService.catalogEntry(at: candidate.directory)
-                            if !entries.contains(where: { $0.id == entry.id }) { entries.append(entry) }
-                            for tree in entry.worktrees { seenDirectories.insert(tree.directory) }
-                            origins[entry.id, default: []].append(source)
-                        } else if let entry = entries.first(where: { $0.worktrees.contains { $0.directory == candidate.directory } }) {
-                            origins[entry.id, default: []].append(source)
-                        }
+            for outcome in outcomes {
+                if outcome.failed {
+                    failed.append(outcome.source)
+                    continue
+                }
+                for entry in outcome.entries {
+                    if entryIndexByID[entry.id] == nil {
+                        entryIndexByID[entry.id] = entries.count
+                        entries.append(entry)
                     }
-                } catch is CancellationError { return }
-                catch { failed.append(source) }
+                    origins[entry.id, default: []].append(outcome.source)
+                }
             }
             guard !Task.isCancelled, self.manualProjects == sources else { return }
             var registrations: [WorkspaceProject] = []

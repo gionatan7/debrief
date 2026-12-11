@@ -97,7 +97,7 @@ extension WorkspaceStore {
 
     func showProjects() {
         browsingProjects = true
-        Task { await refreshRepositoryCatalog(force: true); await refreshProjectActivity() }
+        Task { await refreshRepositoryCatalog(force: false); await refreshProjectActivity() }
     }
 
     func invalidateProjectActivity() {
@@ -129,14 +129,53 @@ extension WorkspaceStore {
             let reviews = (try? await library.list()) ?? []
             let formatter = ISO8601DateFormatter()
             let reviewDates = reviews.compactMap { review in formatter.date(from: review.createdAt).map { (review.repository, $0) } }
-            var dates: [String: Date] = [:]
-            var treeDates: [String: Date] = [:]
+
+            // Build the project -> worktrees map first, then fetch commit dates concurrently.
+            var projectRepos: [(project: WorkspaceProject, repositories: [Repository])] = []
+            var pendingQueries: [String: Repository] = [:]
             for project in catalog {
                 guard !Task.isCancelled else { return }
                 let repositories: [Repository]
                 if let family = families.first(where: { $0.registrationID == project.id }) {
-                    repositories = family.worktrees.map { Repository(name: family.name, directory: $0.directory) }
-                } else { repositories = (try? await ProjectDiscovery.repositories(in: project)) ?? [] }
+                    repositories = family.worktrees.map { Repository(name: family.name, directory: $0.directory, head: $0.head) }
+                } else {
+                    repositories = (try? await ProjectDiscovery.repositories(in: project)) ?? []
+                }
+                projectRepos.append((project, repositories))
+                for repo in repositories {
+                    pendingQueries[repo.directory] = repo
+                }
+            }
+
+            // Concurrently query lastCommitDate across unique worktree directories (bounded to 8).
+            let queryList = Array(pendingQueries.values)
+            var fetchedDates: [String: Date?] = [:]
+            if !queryList.isEmpty {
+                await withTaskGroup(of: (String, Date?).self) { group in
+                    let maxConcurrency = 8
+                    var nextIndex = 0
+                    func enqueue() {
+                        guard nextIndex < queryList.count else { return }
+                        let repo = queryList[nextIndex]
+                        nextIndex += 1
+                        group.addTask {
+                            guard !Task.isCancelled else { return (repo.directory, nil) }
+                            let date = try? await GitService.lastCommitDate(in: repo)
+                            return (repo.directory, date)
+                        }
+                    }
+                    for _ in 0..<min(maxConcurrency, queryList.count) { enqueue() }
+                    for await (directory, date) in group {
+                        fetchedDates[directory] = date
+                        if !Task.isCancelled { enqueue() }
+                    }
+                }
+            }
+            guard !Task.isCancelled else { return }
+
+            var dates: [String: Date] = [:]
+            var treeDates: [String: Date] = [:]
+            for (project, repositories) in projectRepos {
                 let roots = Set(repositories.map(\.directory))
                 var newest = reviewDates.filter { roots.contains($0.0) || $0.0 == project.directory || $0.0.hasPrefix(project.directory + "/") }.map(\.1).max()
                 var treeReviews: [String: Date] = [:]
@@ -147,9 +186,8 @@ extension WorkspaceStore {
                     }
                 }
                 for repository in repositories {
-                    guard !Task.isCancelled else { return }
                     var activity = treeReviews[repository.directory]
-                    if let commit = try? await GitService.lastCommitDate(in: repository), activity == nil || commit > activity! { activity = commit }
+                    if let commit = fetchedDates[repository.directory] ?? nil, activity == nil || commit > activity! { activity = commit }
                     treeDates[repository.directory] = activity
                     if let activity, newest == nil || activity > newest! { newest = activity }
                 }
