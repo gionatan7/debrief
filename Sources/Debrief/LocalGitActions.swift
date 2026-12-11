@@ -27,7 +27,7 @@ struct CommitSelection: Identifiable, Sendable {
     let id = UUID()
     let checkout: GitCheckout
     let files: [ChangedFile]
-    fileprivate let indexDiff: Data
+    fileprivate let tree: String
 }
 
 struct CommitDraft {
@@ -110,15 +110,19 @@ extension GitService {
         let current = try await currentCheckout(for: repository)
         try ensureIdle(current)
         guard !current.isDetached else { throw ControlError("Switch to a branch before committing.") }
-        let diff = try await stagedDiff(in: current.directory)
+        let tree = try await stagedTree(in: current.directory)
+        let base: String
+        if let head = current.head {
+            base = head
+        } else {
+            base = String(decoding: try await checked(current.directory, ["hash-object", "-t", "tree", "--stdin"], input: Data()), as: UTF8.self)
+                .trimmingCharacters(in: .newlines)
+        }
         let files = GitParsing.changedPaths(try await checked(current.directory, [
-            "diff", "--cached", "--name-status", "-z", "--no-ext-diff", "--no-textconv", "-M", "--"
+            "diff", "--name-status", "-z", "--no-ext-diff", "--no-textconv", "-M", base, tree, "--"
         ])).sorted { $0.path.localizedStandardCompare($1.path) == .orderedAscending }
         guard !files.isEmpty else { throw ControlError("Stage files before committing.") }
-        guard try await stagedDiff(in: current.directory) == diff else {
-            throw ControlError("The staged changes moved while opening the commit. Try again.")
-        }
-        return CommitSelection(checkout: GitCheckout(current), files: files, indexDiff: diff)
+        return CommitSelection(checkout: GitCheckout(current), files: files, tree: tree)
     }
 
     static func commit(_ selection: CommitSelection, message: CommitDraft, in repository: Repository) async throws {
@@ -130,12 +134,12 @@ extension GitService {
         let current = try await currentCheckout(for: repository)
         try ensureIdle(current)
         guard GitCheckout(current) == selection.checkout,
-              try await stagedDiff(in: current.directory) == selection.indexDiff else {
+              try await stagedTree(in: current.directory) == selection.tree else {
             throw ControlError("The branch or staged contents changed. Reopen the commit to review the new selection.")
         }
         var arguments = ["commit", "--message", summary]
         if !body.isEmpty { arguments += ["--message", body] }
-        _ = try await checked(current.directory, arguments)
+        try await commitReviewedTree(selection, in: current, arguments: arguments)
     }
 
     static func undoLastCommit(_ commit: GitCommit, in repository: Repository) async throws -> CommitDraft {
@@ -161,7 +165,11 @@ extension GitService {
 
     static func currentCheckout(for expected: Repository) async throws -> Repository {
         let current = try await status(expected)
-        guard GitCheckout(current) == GitCheckout(expected), current.gitDirectory == expected.gitDirectory || expected.gitDirectory.isEmpty else {
+        let directories = try await gitPaths(for: expected.directory)
+        guard GitCheckout(current) == GitCheckout(expected),
+              directories.gitDirectory == current.gitDirectory, directories.commonDirectory == current.gitCommonDirectory,
+              expected.gitDirectory.isEmpty || current.gitDirectory == expected.gitDirectory,
+              expected.gitCommonDirectory.isEmpty || current.gitCommonDirectory == expected.gitCommonDirectory else {
             throw ControlError("The checkout changed. Refresh and try again.")
         }
         return current
@@ -175,9 +183,72 @@ extension GitService {
         }
     }
 
-    private static func stagedDiff(in directory: String) async throws -> Data {
-        try await checked(directory, ["diff", "--cached", "--raw", "--no-abbrev", "--no-renames", "--no-ext-diff",
-                                      "--no-textconv", "--ignore-submodules=none", "-z", "--"])
+    private static func stagedTree(in directory: String) async throws -> String {
+        String(decoding: try await checked(directory, ["write-tree"]), as: UTF8.self).trimmingCharacters(in: .newlines)
+    }
+
+    /// Validate the commit at the point where Git has locked the refs, with its normal signing and commit hooks.
+    private static func commitReviewedTree(_ selection: CommitSelection, in repository: Repository, arguments: [String]) async throws {
+        let directory = repository.directory
+        let enabled = try await command(directory, ["config", "--type=bool", "--get", "hook.reference-transaction.enabled"])
+        if enabled.status == 0 && enabled.text.trimmingCharacters(in: .newlines) == "false" {
+            throw ControlError("Git has disabled reference transaction hooks. Commit in Git or enable them to commit in Debrief.")
+        }
+        let path = try await checked(directory, ["rev-parse", "--path-format=absolute", "--git-path", "hooks"])
+        let originalHooks = URL(fileURLWithPath: String(decoding: path, as: UTF8.self).trimmingCharacters(in: .newlines))
+        let hookName = "reference-transaction"
+        let temporaryHooks = FileManager.default.temporaryDirectory.appendingPathComponent("DebriefCommit-" + UUID().uuidString)
+        try FileManager.default.createDirectory(at: temporaryHooks, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        defer { try? FileManager.default.removeItem(at: temporaryHooks) }
+        var isDirectory: ObjCBool = false
+        if FileManager.default.fileExists(atPath: originalHooks.path, isDirectory: &isDirectory), isDirectory.boolValue {
+            for name in try FileManager.default.contentsOfDirectory(atPath: originalHooks.path) where name != hookName {
+                try FileManager.default.createSymbolicLink(at: temporaryHooks.appendingPathComponent(name),
+                                                           withDestinationURL: originalHooks.appendingPathComponent(name))
+            }
+        }
+
+        func shellLiteral(_ value: String) -> String { "'" + value.replacingOccurrences(of: "'", with: "'\\''") + "'" }
+        let target = shellLiteral("refs/heads/" + selection.checkout.branch)
+        let git = shellLiteral(resolvedExecutable)
+        let expectedHead = shellLiteral(selection.checkout.head ?? String(repeating: "0", count: selection.tree.count))
+        let expectedTree = shellLiteral(selection.tree)
+        let originalHook = shellLiteral(originalHooks.appendingPathComponent(hookName).path)
+        // The prepared phase lists the resolved branch while Git owns the reference locks.
+        // Forward the unmodified transaction to any existing hook.
+        let script = """
+        #!/bin/sh
+        original=\(originalHook)
+        if [ "$1" != prepared ]; then
+            if [ -x "$original" ]; then exec "$original" "$@"; fi
+            exit 0
+        fi
+        transaction=$(/bin/cat)
+        reject() {
+            printf '%s\\n' 'The branch or staged contents changed. Reopen the commit to review the new selection.' >&2
+            exit 1
+        }
+        while IFS=' ' read -r old new ref; do
+            case "$ref" in
+                HEAD|refs/heads/*)
+                    [ "$ref" = \(target) ] || { [ "$ref" = HEAD ] && [ "$(\(git) symbolic-ref -q HEAD)" = \(target) ]; } || reject
+                    [ "$old" = \(expectedHead) ] || reject
+                    [ "$(\(git) rev-parse --verify "$new^{tree}")" = \(expectedTree) ] || reject
+                    ;;
+            esac
+        done <<DEBRIEF_TRANSACTION
+        $transaction
+        DEBRIEF_TRANSACTION
+        if [ -x "$original" ]; then
+            printf '%s\\n' "$transaction" | "$original" "$@"
+        fi
+        """
+        let hook = temporaryHooks.appendingPathComponent(hookName)
+        try Data(script.utf8).write(to: hook)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: hook.path)
+        _ = try await checked(directory, ["--git-dir=" + repository.gitDirectory, "--work-tree=" + directory,
+                                          "-c", "hook.reference-transaction.enabled=true",
+                                          "-c", "core.hooksPath=" + temporaryHooks.path] + arguments)
     }
 
     private static func ensureUnpublished(_ oid: String, in repository: Repository) async throws {

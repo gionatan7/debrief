@@ -54,6 +54,30 @@ struct LocalGitActionsTests {
         #expect(try await fixture.repository().head != nil)
     }
 
+    @Test func commitRejectsIndexChangesMadeAfterPreflight() async throws {
+        let fixture = try await Fixture()
+        try fixture.write("reviewed.txt", "base\n")
+        try await fixture.commit()
+        let head = try await fixture.repository().head
+        try fixture.write("reviewed.txt", "reviewed\n")
+        try fixture.write("other.txt", "staged during commit\n")
+        try await fixture.git(["add", "--", "reviewed.txt"])
+        let hooks = fixture.root.appendingPathComponent("test hooks")
+        try FileManager.default.createDirectory(at: hooks, withIntermediateDirectories: false)
+        let hook = hooks.appendingPathComponent("pre-commit")
+        try Data("#!/bin/sh\ngit add -- other.txt\n".utf8).write(to: hook)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: hook.path)
+        try await fixture.git(["config", "core.hooksPath", hooks.path])
+        let repository = try await fixture.repository()
+        let selection = try await GitService.commitSelection(in: repository)
+
+        await #expect(throws: RepositoryError.self) {
+            try await GitService.commit(selection, message: CommitDraft(summary: "Reviewed only"), in: repository)
+        }
+        #expect(try await fixture.repository().head == head)
+        #expect(try await fixture.git(["show", ":other.txt"]) == Data("staged during commit\n".utf8))
+    }
+
     @Test func branchSwitchProtectsIgnoredFilesAndRecognizesSiblingWorktrees() async throws {
         let fixture = try await Fixture()
         try fixture.write(".gitignore", "local.txt\n")
@@ -79,6 +103,23 @@ struct LocalGitActionsTests {
         let branches = try await GitService.localBranches(in: after)
         #expect(branches.first(where: { $0.name == "main" })?.worktree == sibling.path)
         await #expect(throws: (any Error).self) { try await GitService.switchBranch("main", from: after) }
+    }
+
+    @Test func writePreflightRejectsRepointedWorktreeWithSameBranchAndTip() async throws {
+        let fixture = try await Fixture()
+        try fixture.write("file", "base\n")
+        try await fixture.commit()
+        let linked = fixture.root.appendingPathComponent("linked worktree")
+        try await fixture.git(["worktree", "add", "-b", "linked", linked.path])
+        let expected = try await GitService.status(Repository(name: "linked", directory: linked.path))
+        let other = fixture.root.appendingPathComponent("other repository")
+        try await fixture.git(["clone", "--branch", "linked", fixture.workspace.path, other.path])
+        try Data("gitdir: \(other.path)/.git\n".utf8).write(to: linked.appendingPathComponent(".git"), options: .atomic)
+
+        let current = try await GitService.status(expected)
+        #expect(GitCheckout(current) == GitCheckout(expected))
+        #expect(current.gitDirectory != expected.gitDirectory)
+        await #expect(throws: (any Error).self) { try await GitService.currentCheckout(for: expected) }
     }
 
     @Test func undoKeepsIndexAndWorktreeAndChecksCheckoutIdentity() async throws {

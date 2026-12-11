@@ -272,6 +272,7 @@ enum GitService {
             let dotGitInode: UInt64
             let dotGitModifiedSec: Int
             let dotGitModifiedNsec: Int
+            let commonMarker: FileMetadataStamp?
             let metadata: ResolvedGitMetadata
         }
         private let lock = NSLock()
@@ -284,7 +285,8 @@ enum GitService {
                   cached.dotGitDevice == info.st_dev,
                   cached.dotGitInode == info.st_ino,
                   cached.dotGitModifiedSec == info.st_mtimespec.tv_sec,
-                  cached.dotGitModifiedNsec == info.st_mtimespec.tv_nsec else { return nil }
+                  cached.dotGitModifiedNsec == info.st_mtimespec.tv_nsec,
+                  cached.commonMarker == FileMetadataStamp(cached.metadata.gitDirectory + "/commondir") else { return nil }
             return cached.metadata
         }
 
@@ -297,6 +299,7 @@ enum GitService {
                 dotGitInode: info.st_ino,
                 dotGitModifiedSec: info.st_mtimespec.tv_sec,
                 dotGitModifiedNsec: info.st_mtimespec.tv_nsec,
+                commonMarker: FileMetadataStamp(metadata.gitDirectory + "/commondir"),
                 metadata: metadata
             )
         }
@@ -374,13 +377,18 @@ enum GitService {
         metadataCache.set(metadata, for: directory, info: info)
     }
 
-    static func resolveMetadata(for directory: String) async throws -> ResolvedGitMetadata {
-        if let fast = fastMetadata(for: directory) { return fast }
+    static func gitPaths(for directory: String) async throws -> (gitDirectory: String, commonDirectory: String) {
         let metadata = try await checked(directory, ["rev-parse", "--path-format=absolute", "--absolute-git-dir", "--git-common-dir"])
         let paths = String(decoding: metadata, as: UTF8.self).trimmingCharacters(in: .newlines).split(separator: "\n", maxSplits: 1).map(String.init)
         guard paths.count == 2 else { throw RepositoryError(message: "Git repository metadata is unavailable.") }
-        let gitDir = URL(fileURLWithPath: paths[0]).resolvingSymlinksInPath().path
-        let commonURL = URL(fileURLWithPath: paths[1]).resolvingSymlinksInPath()
+        return (URL(fileURLWithPath: paths[0]).resolvingSymlinksInPath().path,
+                URL(fileURLWithPath: paths[1]).resolvingSymlinksInPath().path)
+    }
+
+    static func resolveMetadata(for directory: String) async throws -> ResolvedGitMetadata {
+        if let fast = fastMetadata(for: directory) { return fast }
+        let (gitDir, commonDir) = try await gitPaths(for: directory)
+        let commonURL = URL(fileURLWithPath: commonDir)
         let name: String
         if commonURL.lastPathComponent == ".git" { name = commonURL.deletingLastPathComponent().lastPathComponent }
         else if commonURL.pathExtension == "git" { name = commonURL.deletingPathExtension().lastPathComponent }
@@ -498,17 +506,15 @@ enum GitService {
     }
 
     static func status(_ repository: Repository) async throws -> Repository {
-        async let statusData = checked(repository.directory, ["status", "--porcelain=v2", "--branch", "--untracked-files=all", "-z"])
-        let resolved: ResolvedGitMetadata
-        if !repository.gitDirectory.isEmpty && !repository.gitCommonDirectory.isEmpty && !repository.name.isEmpty {
-            resolved = ResolvedGitMetadata(gitDirectory: repository.gitDirectory, commonDirectory: repository.gitCommonDirectory, name: repository.name)
-        } else {
-            resolved = try await resolveMetadata(for: repository.directory)
-        }
-        var result = GitParsing.status(try await statusData, repository: repository)
+        let resolved = try await resolveMetadata(for: repository.directory)
+        let index = resolved.gitDirectory + "/index"
+        let before = FileMetadataStamp(index)
+        let data = try await checked(repository.directory, ["status", "--porcelain=v2", "--branch", "--untracked-files=all", "-z"])
+        let after = FileMetadataStamp(index)
+        var result = GitParsing.status(data, repository: repository)
         result.gitDirectory = resolved.gitDirectory
         result.gitCommonDirectory = resolved.commonDirectory
-        result.indexStamp = FileMetadataStamp(resolved.gitDirectory + "/index")
+        result.indexStamp = before == after ? after : nil
         result.name = resolved.name
         return result
     }
