@@ -26,10 +26,10 @@ bash scripts/build.sh test   # runs the test suite
 
 ## Prepare a release
 
-Debrief packages releases locally. Use an Apple silicon Mac with Xcode 27.2 (27B52), Bun 1.3.13, and Python 3.12 or later. After auditing the exact refs and choosing the version, tag the release commit to match the app version and run:
+Debrief packages releases locally. Use an Apple silicon Mac with Xcode 27.3 (27C47), Bun 1.3.13, and Python 3.12 or later. After auditing the exact refs and choosing the version, tag the release commit to match the app version and run:
 
 ```sh
-python3 scripts/prepare-release.py v0.2.0
+python3 scripts/prepare-release.py v0.3.0
 ```
 
 The script builds from the corresponding-source archive, runs the Swift and web suites, checks the extracted app ZIP, and writes the app ZIP, source archive, checksums, and signed update feed to the tag's subdirectory in `build/release-candidate/`. Existing candidates are protected from overwrite. The release inventory under `scripts/release-sources.json` ties the shipped JavaScript packages to their upstream sources. Rebuild from the extracted source archive with `bash scripts/build.sh package`.

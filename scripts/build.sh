@@ -12,9 +12,9 @@ BUN="${BUN_BIN:-$(command -v bun)}"
 APP="$ROOT/build/Debrief.app"
 if [[ "$MODE" == "package" ]]; then
     [[ ! -e "$APP" && ! -L "$APP" ]] || { echo 'Package output already exists.' >&2; exit 1; }
-    [[ "$(uname -m)" == "arm64" && "$(xcodebuild -version)" == $'Xcode 27.2\nBuild version 27B52' \
+    [[ "$(uname -m)" == "arm64" && "$(xcodebuild -version)" == $'Xcode 27.3\nBuild version 27C47' \
         && "$("$BUN" --version)" == "1.3.13" ]] \
-        || { echo 'Packaging requires Apple silicon, Xcode 27.2 (27B52), and Bun 1.3.13.' >&2; exit 1; }
+        || { echo 'Packaging requires Apple silicon, Xcode 27.3 (27C47), and Bun 1.3.13.' >&2; exit 1; }
 fi
 mkdir -p "$ROOT/build"
 export CLANG_MODULE_CACHE_PATH="$ROOT/build/module-cache"

@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.0
+
+- Compare before and after images side by side or stacked, or drag a divider in Unified view to reveal either version.
+- See each image’s pixel dimensions. Use preset or scroll-wheel zoom, drag to pan, and link or unlink zoom and pan between versions. Images with different dimensions start unlinked.
+- See total and per-file line additions and deletions when browsing past commits.
+
 ## 0.2.0
 
 - Stage and unstage selected files, commit with a summary and body, and undo the latest commit when Debrief can verify it was not published.
