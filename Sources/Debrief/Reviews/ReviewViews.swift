@@ -38,6 +38,7 @@ struct ReviewDetail: View {
     private var showingMarkdown: Bool {
         supportsMarkdown && store.markdownPreview && store.reviewDocument != nil && store.reviewDocument?.notice == nil
     }
+    private var showingImage: Bool { store.reviewDocument?.images != nil }
 
     private struct ReviewNotePresentation: Identifiable {
         let id: String
@@ -93,14 +94,16 @@ struct ReviewDetail: View {
                     MarkdownPreviewToggle(isOn: $store.markdownPreview)
                         .disabled(store.reviewDocument == nil || store.reviewDocument?.notice != nil)
                 }
-                DiffLayoutPicker(unified: $store.unified)
-                    .disabled(showingMarkdown || store.reviewDocument.map { $0.changeKind != .modified } == true)
-                Toggle(isOn: $store.collapseUnchanged) { Image(systemName: "arrow.down.right.and.arrow.up.left") }
-                    .toggleStyle(IconToggleStyle()).help("Collapse Unchanged Regions").accessibilityLabel("Collapse Unchanged Regions")
-                    .disabled(store.reviewDocument.map { $0.changeKind != .modified } == true)
-                Toggle(isOn: $store.wrap) { Image(systemName: "arrow.turn.down.left") }
-                    .toggleStyle(IconToggleStyle()).help("Wrap lines").accessibilityLabel("Wrap lines")
-                    .disabled(showingMarkdown)
+                if !showingImage {
+                    DiffLayoutPicker(unified: $store.unified)
+                        .disabled(showingMarkdown || store.reviewDocument.map { $0.changeKind != .modified } == true)
+                    Toggle(isOn: $store.collapseUnchanged) { Image(systemName: "arrow.down.right.and.arrow.up.left") }
+                        .toggleStyle(IconToggleStyle()).help("Collapse Unchanged Regions").accessibilityLabel("Collapse Unchanged Regions")
+                        .disabled(store.reviewDocument.map { $0.changeKind != .modified } == true)
+                    Toggle(isOn: $store.wrap) { Image(systemName: "arrow.turn.down.left") }
+                        .toggleStyle(IconToggleStyle()).help("Wrap lines").accessibilityLabel("Wrap lines")
+                        .disabled(showingMarkdown)
+                }
             }
             .padding(.horizontal, 14).frame(height: 46).background(Color(reviewHex: palette.panel))
             Divider()
@@ -146,12 +149,12 @@ struct ReviewDetail: View {
                 showHover(id, anchor: anchor)
             }, onHoverBlock: { showHover($0, anchor: $1) }, onEndHover: scheduleHoverDismiss,
                         onVisibleBlock: { store.selectReviewBlock($0, reveal: false) }) { store.reviewError = $0 }
-                .accessibilityHidden(showingMarkdown)
-                .allowsHitTesting(!showingMarkdown)
+                .accessibilityHidden(showingMarkdown || showingImage)
+                .allowsHitTesting(!showingMarkdown && !showingImage)
             if showingMarkdown, let document = store.reviewDocument {
                 MarkdownPreview(document: document, collapseUnchanged: store.collapseUnchanged)
-            } else if let document = store.reviewDocument, document.images != nil {
-                ImageFilePreview(document: document).background(Color(reviewHex: palette.background))
+            } else if showingImage, let document = store.reviewDocument {
+                ImageFilePreview(document: document, unified: $store.unified).background(Color(reviewHex: palette.background))
             } else if let notice = store.reviewDocument?.notice {
                 ContentUnavailableView("File-level change", systemImage: "doc", description: Text(notice))
                     .frame(maxWidth: .infinity, maxHeight: .infinity).background(Color(reviewHex: palette.background))

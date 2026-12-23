@@ -19,6 +19,21 @@ struct StatisticsAndImagesTests {
         return data as Data
     }
 
+    @Test func imagePanKeepsThePointerAnchoredDuringZoomAndClampsToImageEdges() {
+        let viewport = ImageViewport(size: CGSize(width: 200, height: 100),
+                                     imageSize: CGSize(width: 400, height: 200), scale: 2)
+        let point = CGPoint(x: 150, y: 35)
+        let pan = CGSize(width: 30, height: -20)
+        let initial = viewport.imageRect(pan: pan)
+        let next = ImageViewport(size: viewport.size, imageSize: viewport.imageSize, scale: 4)
+        let zoomed = next.imageRect(pan: viewport.panRetaining(point, pan: pan, at: next.scale))
+        #expect((point.x - initial.minX) / viewport.scale == (point.x - zoomed.minX) / next.scale)
+        #expect((point.y - initial.minY) / viewport.scale == (point.y - zoomed.minY) / next.scale)
+        #expect(viewport.clampedPan(CGSize(width: 1_000, height: -1_000)) == CGSize(width: 150, height: -75))
+        let fit = ImageViewport(size: viewport.size, imageSize: viewport.imageSize, scale: 0.5)
+        #expect(fit.clampedPan(pan) == .zero)
+    }
+
     @Test func numstatPreservesTabsNewlinesRenamesAndBinaryFlags() {
         let data = Data("2\t3\tname\twith\nnewline.ts\0-\t-\timage.png\0".utf8) + Data("4\t1\t\0old.ts\0new.ts\0".utf8)
         let values = GitParsing.lineStatistics(data)

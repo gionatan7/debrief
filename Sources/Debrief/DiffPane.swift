@@ -12,6 +12,7 @@ struct DiffPane: View {
         let supportsMarkdown = MarkdownImageSource.supportsDocument(store.selectedFile?.path)
         let showingMarkdown = supportsMarkdown && store.markdownPreview && store.document != nil
             && store.document?.notice == nil && !store.isLoadingDiff && store.diffError == nil
+        let showingImage = store.document?.images != nil && !store.isLoadingDiff
         VStack(spacing: 0) {
             HStack(spacing: 8) {
                 DiffFileTitle(path: store.selectedFile?.path ?? "Changes", changeKind: changeKind)
@@ -22,15 +23,17 @@ struct DiffPane: View {
                     MarkdownPreviewToggle(isOn: $store.markdownPreview)
                         .disabled(store.document == nil || store.document?.notice != nil)
                 }
-                DiffLayoutPicker(unified: $store.unified)
-                    .disabled(changeKind != .modified || showingMarkdown)
-                Toggle(isOn: $store.collapseUnchanged) { Image(systemName: "arrow.down.right.and.arrow.up.left") }
-                    .toggleStyle(IconToggleStyle()).help("Toggle Collapse Unchanged Regions")
-                    .accessibilityLabel("Collapse Unchanged Regions")
-                    .disabled(changeKind != .modified)
-                Toggle(isOn: $store.wrap) { Image(systemName: "arrow.turn.down.left") }
-                    .toggleStyle(IconToggleStyle()).help("Wrap long lines").accessibilityLabel("Wrap lines")
-                    .disabled(showingMarkdown)
+                if !showingImage {
+                    DiffLayoutPicker(unified: $store.unified)
+                        .disabled(changeKind != .modified || showingMarkdown)
+                    Toggle(isOn: $store.collapseUnchanged) { Image(systemName: "arrow.down.right.and.arrow.up.left") }
+                        .toggleStyle(IconToggleStyle()).help("Toggle Collapse Unchanged Regions")
+                        .accessibilityLabel("Collapse Unchanged Regions")
+                        .disabled(changeKind != .modified)
+                    Toggle(isOn: $store.wrap) { Image(systemName: "arrow.turn.down.left") }
+                        .toggleStyle(IconToggleStyle()).help("Wrap long lines").accessibilityLabel("Wrap lines")
+                        .disabled(showingMarkdown)
+                }
                 HStack(spacing: 2) {
                     Button { store.navigate(-1) } label: { Image(systemName: "chevron.up") }
                         .help("Previous change (⌥↑)").accessibilityLabel("Previous change")
@@ -45,7 +48,7 @@ struct DiffPane: View {
             }
             .padding(.horizontal, 14).frame(height: 46).background(Color(reviewHex: palette.panel))
             Divider()
-            if let document = store.document, document.notice == nil, !showingMarkdown {
+            if let document = store.document, document.notice == nil, !showingMarkdown, !showingImage {
                 HStack(spacing: 0) {
                     Text(document.changeKind == .added ? document.modifiedLabel : document.originalLabel)
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -67,12 +70,12 @@ struct DiffPane: View {
                     store.diffError = error
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .accessibilityHidden(showingMarkdown)
-                .allowsHitTesting(!showingMarkdown)
+                .accessibilityHidden(showingMarkdown || showingImage)
+                .allowsHitTesting(!showingMarkdown && !showingImage)
                 if showingMarkdown, let document = store.document {
                     MarkdownPreview(document: document, collapseUnchanged: store.collapseUnchanged)
-                } else if let document = store.document, document.images != nil, !store.isLoadingDiff {
-                    ImageFilePreview(document: document)
+                } else if showingImage, let document = store.document {
+                    ImageFilePreview(document: document, unified: $store.unified)
                         .background(Color(reviewHex: palette.background))
                 } else if store.isLoadingDiff {
                     ProgressView().controlSize(.small)

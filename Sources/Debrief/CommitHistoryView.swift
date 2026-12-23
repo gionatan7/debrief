@@ -178,10 +178,12 @@ struct CommitDiffPane: View {
                         LineChangeBadge(stats: stats, showsZero: true)
                     }
                     Spacer(minLength: 8)
-                    DiffLayoutPicker(unified: $store.unified)
-                        .disabled(document?.changeKind != .modified || document?.images != nil)
-                    Toggle(isOn: $store.wrap) { Image(systemName: "arrow.turn.down.left") }
-                        .toggleStyle(IconToggleStyle()).help("Wrap long lines").accessibilityLabel("Wrap lines")
+                    if document?.images == nil {
+                        DiffLayoutPicker(unified: $store.unified)
+                            .disabled(document?.changeKind != .modified)
+                        Toggle(isOn: $store.wrap) { Image(systemName: "arrow.turn.down.left") }
+                            .toggleStyle(IconToggleStyle()).help("Wrap long lines").accessibilityLabel("Wrap lines")
+                    }
                 }
                 .padding(.horizontal, 14).frame(height: 40)
                 Divider()
@@ -192,7 +194,7 @@ struct CommitDiffPane: View {
                         Label("Preview unavailable", systemImage: "doc")
                     } description: { Text(error) }
                 } else if let document, document.images != nil {
-                    ImageFilePreview(document: document)
+                    ImageFilePreview(document: document, unified: $store.unified)
                 } else if let document {
                     DiffWebView(document: document, unified: store.unified, wrap: store.wrap,
                                 collapseUnchanged: store.collapseUnchanged, theme: store.theme,
