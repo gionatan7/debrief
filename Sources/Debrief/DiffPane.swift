@@ -12,7 +12,8 @@ struct DiffPane: View {
         let supportsMarkdown = MarkdownImageSource.supportsDocument(store.selectedFile?.path)
         let showingMarkdown = supportsMarkdown && store.markdownPreview && store.document != nil
             && store.document?.notice == nil && !store.isLoadingDiff && store.diffError == nil
-        let showingImage = store.document?.images != nil && !store.isLoadingDiff
+        let supportsSVG = store.document?.supportsSVGPreview == true && !store.isLoadingDiff
+        let showingImage = !store.isLoadingDiff && store.document?.showsImagePreview(svgPreview: store.svgPreview) == true
         VStack(spacing: 0) {
             HStack(spacing: 8) {
                 DiffFileTitle(path: store.selectedFile?.path ?? "Changes", changeKind: changeKind)
@@ -23,6 +24,7 @@ struct DiffPane: View {
                     MarkdownPreviewToggle(isOn: $store.markdownPreview)
                         .disabled(store.document == nil || store.document?.notice != nil)
                 }
+                if supportsSVG { SVGPreviewToggle(isOn: $store.svgPreview) }
                 if !showingImage {
                     DiffLayoutPicker(unified: $store.unified)
                         .disabled(changeKind != .modified || showingMarkdown)
@@ -41,7 +43,7 @@ struct DiffPane: View {
                         .help("Next change (⌥↓)").accessibilityLabel("Next change")
                 }
                 .buttonStyle(ToolbarCommandStyle())
-                .disabled(showingMarkdown)
+                .disabled(showingMarkdown || showingImage)
                 Button { store.revealFile() } label: { Image(systemName: "folder") }
                     .buttonStyle(ToolbarCommandStyle()).help("Reveal in Finder").accessibilityLabel("Reveal in Finder")
                     .disabled(store.selectedFile == nil)

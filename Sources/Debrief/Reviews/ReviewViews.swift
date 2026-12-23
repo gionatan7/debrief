@@ -38,7 +38,7 @@ struct ReviewDetail: View {
     private var showingMarkdown: Bool {
         supportsMarkdown && store.markdownPreview && store.reviewDocument != nil && store.reviewDocument?.notice == nil
     }
-    private var showingImage: Bool { store.reviewDocument?.images != nil }
+    private var showingImage: Bool { store.reviewDocument?.showsImagePreview(svgPreview: store.svgPreview) == true }
 
     private struct ReviewNotePresentation: Identifiable {
         let id: String
@@ -74,7 +74,7 @@ struct ReviewDetail: View {
             }
             .onChange(of: store.selectedReviewFileID) { dismissHover() }
             .onChange(of: store.selectedProposalID) { dismissHover() }
-            .onChange(of: showingMarkdown) { if showingMarkdown { dismissHover() } }
+            .onChange(of: showingMarkdown || showingImage) { if showingMarkdown || showingImage { dismissHover() } }
             .onChange(of: store.reviewTab) { dismissHover() }
             .onDisappear { dismissHover() }
     }
@@ -94,6 +94,7 @@ struct ReviewDetail: View {
                     MarkdownPreviewToggle(isOn: $store.markdownPreview)
                         .disabled(store.reviewDocument == nil || store.reviewDocument?.notice != nil)
                 }
+                if store.reviewDocument?.supportsSVGPreview == true { SVGPreviewToggle(isOn: $store.svgPreview) }
                 if !showingImage {
                     DiffLayoutPicker(unified: $store.unified)
                         .disabled(showingMarkdown || store.reviewDocument.map { $0.changeKind != .modified } == true)

@@ -1,6 +1,7 @@
 import SwiftUI
 import AppKit
 import ImageIO
+import WebKit
 import DebriefControl
 
 struct ImageContent: Equatable, Encodable, Sendable {
@@ -33,16 +34,87 @@ struct ImageComparison: Equatable, Encodable, Sendable {
     var bytes: Int { (original?.data.count ?? 0) + (modified?.data.count ?? 0) }
 }
 
+extension DiffDocument {
+    var supportsSVGPreview: Bool {
+        notice == nil && (path as NSString).pathExtension.lowercased() == "svg"
+            && (!original.isEmpty || !modified.isEmpty)
+    }
+
+    func showsImagePreview(svgPreview: Bool) -> Bool {
+        images != nil || (svgPreview && supportsSVGPreview)
+    }
+}
+
+struct SVGPreviewToggle: View {
+    @Binding var isOn: Bool
+
+    var body: some View {
+        Toggle(isOn: $isOn) { Image(systemName: "photo") }
+            .toggleStyle(IconToggleStyle())
+            .help(isOn ? "Show SVG source diff" : "Preview SVG image")
+            .accessibilityLabel("Preview SVG image")
+            .accessibilityIdentifier("preview-svg")
+    }
+}
+
 struct ImageFilePreview: View {
     let document: DiffDocument
     @Binding var unified: Bool
 
     var body: some View {
-        let before = document.images?.original
-        let after = document.images?.modified
-        RepositoryImagePreview(before: before, after: after, beforeSource: document.originalLabel,
-                               afterSource: document.modifiedLabel, unified: $unified)
-            .id([document.path, before?.digest ?? "", after?.digest ?? ""])
+        RepositoryImagePreview(document: document, unified: $unified)
+            .id([document.path, document.images?.original?.digest ?? document.original,
+                 document.images?.modified?.digest ?? document.modified])
+    }
+}
+
+@MainActor
+enum SVGPreviewRenderer {
+    static func frames(before: String, after: String) async -> (before: CGImage?, after: CGImage?) {
+        let configuration = WKWebViewConfiguration()
+        configuration.websiteDataStore = .nonPersistent()
+        let view = WKWebView(frame: .zero, configuration: configuration)
+        let same = before == after
+        let arguments = ["before": Data(before.utf8).base64EncodedString(),
+                         "after": same ? "" : Data(after.utf8).base64EncodedString()]
+        // Render SVGs as images in a blank page so their scripts and external references stay inactive.
+        let result = try? await view.callAsyncJavaScript("""
+            const policy = document.createElement('meta');
+            policy.httpEquiv = 'Content-Security-Policy';
+            policy.content = "default-src 'none'; img-src data:";
+            document.head.append(policy);
+
+            async function render(data) {
+                if (!data) return "";
+                try {
+                    const image = new Image();
+                    image.src = 'data:image/svg+xml;base64,' + data;
+                    await image.decode();
+                    const width = image.naturalWidth;
+                    const height = image.naturalHeight;
+                    if (!width || !height || width > 16384 || height > 16384 || width * height > 16777216) return "";
+                    const canvas = document.createElement('canvas');
+                    canvas.width = width;
+                    canvas.height = height;
+                    canvas.getContext('2d').drawImage(image, 0, 0);
+                    return canvas.toDataURL('image/png').split(',')[1] ?? "";
+                } catch {
+                    return "";
+                }
+            }
+
+            return [await render(before), await render(after)];
+            """, arguments: arguments, in: nil, contentWorld: .defaultClient)
+        guard !Task.isCancelled, let encoded = result as? [String], encoded.count == 2 else { return (nil, nil) }
+        return await Task.detached(priority: .userInitiated) {
+            func decode(_ value: String) -> CGImage? {
+                guard !value.isEmpty, let data = Data(base64Encoded: value),
+                      let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
+                return CGImageSourceCreateImageAtIndex(source, 0, [kCGImageSourceShouldCacheImmediately: true] as CFDictionary)
+            }
+            let original = decode(encoded[0])
+            return (original, same ? original : decode(encoded[1]))
+        }.value
     }
 }
 
@@ -131,11 +203,11 @@ struct ImageViewport {
 }
 
 private struct RepositoryImagePreview: View {
-    let before: ImageContent?
-    let after: ImageContent?
-    let beforeSource: String
-    let afterSource: String
+    let document: DiffDocument
     @Binding var unified: Bool
+
+    private var before: ImageContent? { document.images?.original }
+    private var after: ImageContent? { document.images?.modified }
 
     private enum Layout: String, CaseIterable { case columns = "Columns", rows = "Rows" }
 
@@ -184,12 +256,16 @@ private struct RepositoryImagePreview: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .task {
-            let task = Task.detached(priority: .userInitiated) { [before, after] in
-                let original = before?.firstFrame()
-                let modified = before?.digest == after?.digest ? original : after?.firstFrame()
-                return (before: original, after: modified)
+            let decoded: (before: CGImage?, after: CGImage?)
+            if document.supportsSVGPreview {
+                decoded = await SVGPreviewRenderer.frames(before: document.original, after: document.modified)
+            } else {
+                decoded = await Task.detached(priority: .userInitiated) { [before, after] in
+                    let original = before?.firstFrame()
+                    let modified = before?.digest == after?.digest ? original : after?.firstFrame()
+                    return (original, modified)
+                }.value
             }
-            let decoded = await task.value
             if !Task.isCancelled { frames = decoded }
         }
     }
@@ -363,7 +439,7 @@ private struct RepositoryImagePreview: View {
 
     private func caption(_ side: ImageSide, image: CGImage?, marker: String? = nil) -> some View {
         let title = marker.map { "\($0) · \(side.rawValue)" } ?? side.rawValue
-        let source = side == .before ? beforeSource : afterSource
+        let source = side == .before ? document.originalLabel : document.modifiedLabel
         let frameCount = (side == .before ? before : after)?.frames ?? 1
         let foreground = Color(reviewHex: palette.foreground)
         return HStack(spacing: 8) {

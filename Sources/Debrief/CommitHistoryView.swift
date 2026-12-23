@@ -146,6 +146,7 @@ struct CommitDiffPane: View {
         }
         let preview = result?.key == key ? result : nil
         let document = preview?.document
+        let showingImage = document?.showsImagePreview(svgPreview: store.svgPreview) == true
         VStack(spacing: 0) {
             if let commit {
                 HStack(spacing: 10) {
@@ -178,7 +179,8 @@ struct CommitDiffPane: View {
                         LineChangeBadge(stats: stats, showsZero: true)
                     }
                     Spacer(minLength: 8)
-                    if document?.images == nil {
+                    if document?.supportsSVGPreview == true { SVGPreviewToggle(isOn: $store.svgPreview) }
+                    if !showingImage {
                         DiffLayoutPicker(unified: $store.unified)
                             .disabled(document?.changeKind != .modified)
                         Toggle(isOn: $store.wrap) { Image(systemName: "arrow.turn.down.left") }
@@ -189,12 +191,12 @@ struct CommitDiffPane: View {
                 Divider()
             }
             Group {
-                if let error = preview?.error ?? (preview == nil ? nil : renderError) ?? document?.notice {
+                if let document, showingImage {
+                    ImageFilePreview(document: document, unified: $store.unified)
+                } else if let error = preview?.error ?? (preview == nil ? nil : renderError) ?? document?.notice {
                     ContentUnavailableView {
                         Label("Preview unavailable", systemImage: "doc")
                     } description: { Text(error) }
-                } else if let document, document.images != nil {
-                    ImageFilePreview(document: document, unified: $store.unified)
                 } else if let document {
                     DiffWebView(document: document, unified: store.unified, wrap: store.wrap,
                                 collapseUnchanged: store.collapseUnchanged, theme: store.theme,

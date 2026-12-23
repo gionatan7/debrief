@@ -78,6 +78,7 @@ final class WorkspaceStore {
         didSet { updateCachedLiveLineStatistics() }
     }
     var markdownPreview = false
+    var svgPreview = true
     var buildLineStatistics: BuildFileCounts = [:] {
         didSet { updateCachedLiveLineStatistics() }
     }

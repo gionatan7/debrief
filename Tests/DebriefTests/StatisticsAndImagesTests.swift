@@ -184,6 +184,31 @@ struct StatisticsAndImagesTests {
         #expect(store.lineStatistics.isEmpty, "Counts from another comparison must not be retained")
     }
 
+    @Test @MainActor func svgPreviewUsesBothRevisionsAndRetainsTheSourceDiff() async throws {
+        let fixture = try await Fixture()
+        let path = "art.SVG"
+        let before = "<svg xmlns='http://www.w3.org/2000/svg' width='40' height='20'><rect width='40' height='20' fill='red'/></svg>"
+        let after = "<svg xmlns='http://www.w3.org/2000/svg' width='60' height='30'><rect width='60' height='30' fill='blue'/></svg>"
+        try fixture.write(path, before)
+        try await fixture.commit()
+        try fixture.write(path, after)
+        let repository = try await fixture.repository()
+        let document = try await GitService.document(ChangedFile(path: path), in: repository,
+                                                      comparison: .combined, baseline: nil)
+        let store = WorkspaceStore(dataDirectory: fixture.root.appendingPathComponent("Data"))
+        #expect(document.original == before && document.modified == after)
+        #expect(document.notice == nil && document.images == nil)
+        #expect(document.showsImagePreview(svgPreview: store.svgPreview))
+        #expect(!document.showsImagePreview(svgPreview: false))
+
+        let frames = await SVGPreviewRenderer.frames(before: document.original, after: document.modified)
+        #expect(frames.before?.width == 40 && frames.before?.height == 20)
+        #expect(frames.after?.width == 60 && frames.after?.height == 30)
+
+        let oneSided = await SVGPreviewRenderer.frames(before: "Invalid SVG", after: document.modified)
+        #expect(oneSided.before == nil && oneSided.after?.width == 60)
+    }
+
     @Test func imageVersionsUseTheIndexAndCapturedDigests() async throws {
         let fixture = try await Fixture()
         let first = try png(20), second = try png(100), third = try png(220)

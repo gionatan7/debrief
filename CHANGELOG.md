@@ -4,6 +4,7 @@
 
 - Compare before and after images side by side or stacked, or drag a divider in Unified view to reveal either version.
 - See each image’s pixel dimensions. Use preset or scroll-wheel zoom, drag to pan, and link or unlink zoom and pan between versions. Images with different dimensions start unlinked.
+- Preview SVGs as images by default and use the photo button to switch to the SVG source diff.
 - See total and per-file line additions and deletions when browsing past commits.
 
 ## 0.2.0
