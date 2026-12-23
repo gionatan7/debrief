@@ -4,16 +4,19 @@ import Foundation
 enum GitParsing {
     /// --numstat -z uses an empty path followed by two NUL records for renames.
     static func lineStatistics(_ data: Data) -> [String: LineChangeStats] {
-        let records = data.split(separator: 0, omittingEmptySubsequences: false)
+        lineStatistics(data.split(separator: 0, omittingEmptySubsequences: false)[...])
+    }
+
+    private static func lineStatistics(_ records: ArraySlice<Data.SubSequence>) -> [String: LineChangeStats] {
         var result: [String: LineChangeStats] = [:]
-        var index = 0
-        while index < records.count {
+        var index = records.startIndex
+        while index < records.endIndex {
             let fields = records[index].split(separator: 9, maxSplits: 2, omittingEmptySubsequences: false)
             index += 1
             guard fields.count == 3 else { continue }
             var path = String(decoding: fields[2], as: UTF8.self)
             if path.isEmpty {
-                guard index + 1 < records.count else { break }
+                guard index + 1 < records.endIndex else { break }
                 path = String(decoding: records[index + 1], as: UTF8.self)
                 index += 2
             }
@@ -22,6 +25,32 @@ enum GitParsing {
             result[path] = LineChangeStats(additions: added ?? 0, deletions: removed ?? 0, isBinary: added == nil || removed == nil)
         }
         return result
+    }
+
+    /// With --raw --numstat -z, Git writes all raw entries before the line counts.
+    static func commitChanges(_ data: Data) throws -> CommitChanges {
+        let records = data.split(separator: 0, omittingEmptySubsequences: false)
+        var files: [ChangedFile] = []
+        var index = 0
+        while index < records.count, records[index].first == UInt8(ascii: ":") {
+            let header = String(decoding: records[index], as: UTF8.self).split(separator: " ")
+            guard header.count == 5, let status = header[4].first else {
+                throw RepositoryError(message: "Git returned an invalid commit file record.")
+            }
+            let renamed = status == "R" || status == "C"
+            let destination = index + (renamed ? 2 : 1)
+            guard destination < records.count, !records[destination].isEmpty,
+                  !records[index + 1].isEmpty else {
+                throw RepositoryError(message: "Git returned an incomplete commit path.")
+            }
+            let path = String(decoding: records[destination], as: UTF8.self)
+            let original = renamed ? String(decoding: records[index + 1], as: UTF8.self) : nil
+            files.append(ChangedFile(path: path, originalPath: original, worktreeStatus: String(status),
+                                     isSubmodule: header[0] == ":160000" || header[1] == "160000"))
+            index = destination + 1
+        }
+        return CommitChanges(files: files.sorted { $0.path.localizedStandardCompare($1.path) == .orderedAscending },
+                             statistics: lineStatistics(records[index...]))
     }
 
     /// Parses porcelain v2 including the extra path record used by renames.

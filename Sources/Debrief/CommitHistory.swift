@@ -12,6 +12,18 @@ struct GitCommit: Identifiable, Sendable {
     var firstParent: String? { parents.first }
 }
 
+struct CommitChanges: Sendable {
+    let files: [ChangedFile]
+    let statistics: [String: LineChangeStats]
+    let total: LineChangeStats
+
+    init(files: [ChangedFile], statistics: [String: LineChangeStats]) {
+        self.files = files
+        self.statistics = statistics
+        total = LineChangeStats.total(statistics.values)
+    }
+}
+
 extension GitService {
     /// Traverse one page of a pinned HEAD, so a new commit cannot shift the page offsets.
     static func commitPage(in repository: Repository, offset: Int, pageSize: Int = 100) async throws -> (commits: [GitCommit], hasMore: Bool) {
@@ -35,11 +47,12 @@ extension GitService {
     }
 
     /// Merges are shown against their first parent, matching the branch they were merged into.
-    static func commitFiles(_ commit: GitCommit, in repository: Repository) async throws -> [ChangedFile] {
+    static func commitChanges(_ commit: GitCommit, in repository: Repository) async throws -> CommitChanges {
         let revisions = commit.firstParent.map { [$0, commit.id] } ?? ["--root", commit.id]
         let data = try await checked(repository.directory,
-            ["diff-tree", "-r", "--no-commit-id", "--name-status", "-z", "--no-ext-diff", "--no-textconv", "-M"] + revisions + ["--"])
-        return GitParsing.changedPaths(data).sorted { $0.path.localizedStandardCompare($1.path) == .orderedAscending }
+            ["diff-tree", "-r", "--no-commit-id", "--raw", "--numstat", "-z", "--no-ext-diff", "--no-textconv", "-M"]
+                + revisions + ["--"])
+        return try GitParsing.commitChanges(data)
     }
 }
 
@@ -64,17 +77,17 @@ final class CommitHistory {
     var selectedID: String? {
         didSet {
             if oldValue != selectedID {
-                files = []
+                changes = nil
                 selectedPath = nil
                 filesError = nil
-                filesLoaded = false
             }
         }
     }
     var selected: GitCommit? { commits.first { $0.id == selectedID } }
-    private(set) var files: [ChangedFile] = []
+    private(set) var changes: CommitChanges?
+    var files: [ChangedFile] { changes?.files ?? [] }
     private(set) var filesError: String?
-    private(set) var filesLoaded = false
+    var filesLoaded: Bool { changes != nil }
     var selectedPath: String?
     var selectedFile: ChangedFile? { files.first { $0.path == selectedPath } }
 
@@ -115,12 +128,11 @@ final class CommitHistory {
     func loadFiles(for commit: GitCommit, in repository: Repository) async {
         let source = Source(repository)
         do {
-            let loaded = try await GitService.commitFiles(commit, in: repository)
+            let loaded = try await GitService.commitChanges(commit, in: repository)
             try Task.checkCancellation()
             guard source == self.source, selectedID == commit.id else { return }
-            files = loaded
+            changes = loaded
             filesError = nil
-            filesLoaded = true
             if !files.contains(where: { $0.path == selectedPath }) { selectedPath = files.first?.path }
         } catch is CancellationError { }
         catch {

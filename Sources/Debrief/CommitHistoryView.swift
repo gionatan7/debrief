@@ -81,6 +81,9 @@ struct CommitHistorySidebar: View {
                             HStack {
                                 Text(file.path).lineLimit(1).truncationMode(.middle)
                                 Spacer(minLength: 6)
+                                if let stats = history.changes?.statistics[file.path] {
+                                    LineChangeBadge(stats: stats, showsZero: true)
+                                }
                                 Text(file.badge).font(.caption.monospaced()).foregroundStyle(.secondary)
                             }
                             .tag(file.path)
@@ -149,6 +152,9 @@ struct CommitDiffPane: View {
                     Text(commit.subject.isEmpty ? "(No subject)" : commit.subject)
                         .font(.headline).lineLimit(1)
                     Spacer(minLength: 4)
+                    if let count = history.changes?.total {
+                        LineChangeBadge(stats: count, showsZero: true).help("Total line changes in this commit")
+                    }
                     Text(commit.shortID).font(.caption.monospaced()).foregroundStyle(.secondary).textSelection(.enabled)
                     if let repository, commit.id == repository.head, !repository.isDetached, commit.parents.count == 1 {
                         if store.checkingUndo {
@@ -168,6 +174,9 @@ struct CommitDiffPane: View {
             if let file {
                 HStack(spacing: 10) {
                     DiffFileTitle(path: file.path, changeKind: document?.changeKind ?? .modified)
+                    if let stats = history.changes?.statistics[file.path] {
+                        LineChangeBadge(stats: stats, showsZero: true)
+                    }
                     Spacer(minLength: 8)
                     DiffLayoutPicker(unified: $store.unified)
                         .disabled(document?.changeKind != .modified || document?.images != nil)

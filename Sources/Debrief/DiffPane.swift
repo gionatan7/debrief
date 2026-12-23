@@ -123,8 +123,9 @@ struct DiffFileTitle: View {
 struct LineChangeBadge: View {
     let stats: LineChangeStats
     var filePath: String? = nil
+    var showsZero = false
     var body: some View {
-        if !stats.isBinary && (stats.hasChanges || stats.buildEstimate != nil) {
+        if !stats.isBinary && (stats.hasChanges || stats.buildEstimate != nil || showsZero) {
             HStack(spacing: 7) {
                 if let estimate = stats.buildEstimate {
                     BuildDeltaBadge(estimate: estimate, isMuted: filePath.map(TestFilePath.matches) ?? false)

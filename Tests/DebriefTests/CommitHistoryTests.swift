@@ -39,9 +39,12 @@ struct CommitHistoryTests {
         let repository = try await fixture.repository()
         let page = try await GitService.commitPage(in: repository, offset: 0)
         let rename = try #require(page.commits.first)
-        let file = try #require(try await GitService.commitFiles(rename, in: repository).first)
+        let renameChanges = try await GitService.commitChanges(rename, in: repository)
+        let file = try #require(renameChanges.files.first)
         #expect(file.path == new)
         #expect(file.originalPath == old)
+        #expect(renameChanges.statistics[new] == LineChangeStats())
+        #expect(renameChanges.statistics[old] == nil)
         let renamed = try await GitService.document(file, in: repository, comparison: .baseline,
                                                      baseline: rename.firstParent, targetCommit: rename.id)
         #expect(renamed.original == "original\n")
@@ -49,11 +52,47 @@ struct CommitHistoryTests {
         #expect(renamed.modifiedLabel == rename.shortID)
 
         let root = try #require(page.commits.last)
-        let added = try #require(try await GitService.commitFiles(root, in: repository).first)
+        let rootChanges = try await GitService.commitChanges(root, in: repository)
+        let added = try #require(rootChanges.files.first)
+        #expect(rootChanges.statistics[old] == LineChangeStats(additions: 1))
+        #expect(rootChanges.total == LineChangeStats(additions: 1))
         let initial = try await GitService.document(added, in: repository, comparison: .baseline,
                                                      baseline: nil, targetCommit: root.id)
         #expect(initial.changeKind == .added)
         #expect(initial.modified == "original\n")
+    }
+
+    @Test @MainActor func commitCountsUseTheFirstParentAndIgnoreWorkingChanges() async throws {
+        let fixture = try await Fixture()
+        try fixture.write("file.txt", "keep\nold\nend\n")
+        try await fixture.commit()
+        try await fixture.git(["switch", "-c", "topic"])
+        try fixture.write("file.txt", "keep\nnew\nmore\nend\n")
+        try Data([0, 0xff]).write(to: fixture.workspace.appendingPathComponent("image.bin"))
+        try await fixture.commit()
+        try await fixture.git(["switch", "main"])
+        try fixture.write("main.txt", "Only on main\n")
+        try await fixture.commit()
+        try await fixture.git(["merge", "--no-ff", "-m", "Merge topic", "topic"])
+        try fixture.write("file.txt", "uncommitted\n")
+
+        let repository = try await fixture.repository()
+        let history = CommitHistory()
+        await history.open(repository)
+        let merge = try #require(history.selected)
+        #expect(merge.parents.count == 2)
+        await history.loadFiles(for: merge, in: repository)
+        let changes = try #require(history.changes)
+        #expect(changes.files.map(\.path) == ["file.txt", "image.bin"])
+        #expect(changes.statistics["file.txt"] == LineChangeStats(additions: 2, deletions: 1))
+        #expect(changes.statistics["image.bin"]?.isBinary == true)
+        #expect(changes.total == LineChangeStats(additions: 2, deletions: 1))
+
+        history.selectedID = merge.firstParent
+        #expect(history.changes == nil)
+        let parent = try #require(history.selected)
+        await history.loadFiles(for: parent, in: repository)
+        #expect(history.changes?.total == LineChangeStats(additions: 1))
     }
 
     @Test @MainActor func comparisonFromHistoryUsesExactCommitAndCurrentHead() async throws {
